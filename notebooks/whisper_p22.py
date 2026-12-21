@@ -227,3 +227,82 @@ for ax, lang in zip(axes, ["english", "urdu"]):
     ax.set_title(f"FLEURS {lang}: WER vs noise"); ax.set_ylabel("WER (%)"); ax.set_xlabel("SNR"); ax.grid(alpha=.3)
 axes[0].legend(title="model")
 plt.tight_layout(); plt.savefig(OUT / "figures/wer_vs_noise.png", dpi=200); plt.show()
+
+# %% [markdown]
+# ## 4. Fine-tuning Whisper-tiny on FLEURS Urdu
+# Short fine-tune (Hugging Face "Fine-Tune Whisper" tutorial recipe, scaled down for a free GPU): FLEURS `ur_pk` train split, language/task tokens fixed to Urdu/transcribe, AdamW lr 1e-5, warm-up 50 steps, fp16, effective batch 16. We evaluate the same 100 Urdu test clips before and after (clean and 10 dB).
+
+# %%
+from dataclasses import dataclass
+from transformers import Seq2SeqTrainingArguments, Seq2SeqTrainer
+
+FT_STEPS = 600
+FT_DIR = Path("/kaggle/working/whisper-tiny-ur" if ON_KAGGLE else "whisper-tiny-ur")
+ft_proc = WhisperProcessor.from_pretrained("openai/whisper-tiny", language="urdu", task="transcribe")
+ur_train = load_fleurs("ur_pk", "train")
+ur_dev = load_fleurs("ur_pk", "validation", 100)
+print("Urdu train clips:", len(ur_train))
+
+def prep(batch):
+    a = batch["audio"]
+    batch["input_features"] = ft_proc.feature_extractor(a["array"], sampling_rate=SR).input_features[0]
+    batch["labels"] = ft_proc.tokenizer(batch["transcription"]).input_ids
+    return batch
+keep_cols = ["input_features", "labels"]
+ur_train_p = ur_train.map(prep, remove_columns=[c for c in ur_train.column_names if c not in keep_cols])
+ur_dev_p = ur_dev.map(prep, remove_columns=[c for c in ur_dev.column_names if c not in keep_cols])
+
+@dataclass
+class Collator:
+    processor: WhisperProcessor
+    decoder_start_token_id: int
+    def __call__(self, feats):
+        inp = self.processor.feature_extractor.pad([{"input_features": f["input_features"]} for f in feats], return_tensors="pt")
+        lab = self.processor.tokenizer.pad([{"input_ids": f["labels"]} for f in feats], return_tensors="pt")
+        labels = lab["input_ids"].masked_fill(lab.attention_mask.ne(1), -100)
+        if (labels[:, 0] == self.decoder_start_token_id).all():
+            labels = labels[:, 1:]
+        inp["labels"] = labels
+        return inp
+
+ft_model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-tiny")
+ft_model.generation_config.language = "urdu"
+ft_model.generation_config.task = "transcribe"
+ft_model.generation_config.forced_decoder_ids = None
+
+args = Seq2SeqTrainingArguments(
+    output_dir=str(FT_DIR), per_device_train_batch_size=16, gradient_accumulation_steps=1,
+    learning_rate=1e-5, warmup_steps=50, max_steps=FT_STEPS, fp16=(DEVICE == "cuda"),
+    eval_strategy="steps", eval_steps=100, save_strategy="no", logging_steps=25,
+    per_device_eval_batch_size=16, predict_with_generate=False, report_to="none",
+    dataloader_num_workers=2, seed=SEED)
+trainer = Seq2SeqTrainer(model=ft_model, args=args, train_dataset=ur_train_p, eval_dataset=ur_dev_p,
+                         data_collator=Collator(ft_proc, ft_model.config.decoder_start_token_id))
+t0 = time.time(); trainer.train(); ft_minutes = (time.time() - t0) / 60
+trainer.save_model(str(FT_DIR)); ft_proc.save_pretrained(str(FT_DIR))
+log = pd.DataFrame(trainer.state.log_history); log.to_csv(OUT / "finetune_log.csv", index=False)
+print(f"fine-tune took {ft_minutes:.1f} min")
+del trainer, ft_model; gc.collect(); torch.cuda.empty_cache()
+
+# %%
+ft_rows = []
+for label, mdl in [("whisper-tiny (zero-shot)", "tiny"), ("whisper-tiny (fine-tuned)", str(FT_DIR))]:
+    for cond, snr in [("clean", None), ("snr10", 10)]:
+        clips = audio["urdu"] if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(audio["urdu"])]
+        hyps = transcribe(mdl, clips, "urdu")
+        w, c = wer_cer(refs["urdu"], hyps, "urdu")
+        ft_rows.append(dict(model=label, condition=cond, wer=w, cer=c))
+        if cond == "clean":
+            tag = "zeroshot" if mdl == "tiny" else "finetuned"
+            pd.DataFrame(dict(ref=refs["urdu"], hyp=hyps)).to_csv(OUT / f"transcripts_urdu_tiny_{tag}.csv", index=False)
+        print(label, cond, round(w, 1), round(c, 1))
+ft_res = pd.DataFrame(ft_rows); ft_res.to_csv(OUT / "finetune_wer.csv", index=False)
+json.dump({"steps": FT_STEPS, "train_clips": len(ur_train), "minutes": ft_minutes}, open(OUT / "finetune_meta.json", "w"), indent=1)
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+tr = log.dropna(subset=["loss"]); ev = log.dropna(subset=["eval_loss"])
+axes[0].plot(tr.step, tr.loss, label="train"); axes[0].plot(ev.step, ev.eval_loss, marker="o", label="dev")
+axes[0].set_xlabel("step"); axes[0].set_ylabel("loss"); axes[0].set_title("Whisper-tiny Urdu fine-tune"); axes[0].legend(); axes[0].grid(alpha=.3)
+p = ft_res.pivot(index="condition", columns="model", values="wer").loc[["clean", "snr10"]]
+p.plot.bar(ax=axes[1], rot=0); axes[1].set_ylabel("WER (%)"); axes[1].set_title("Urdu WER before vs after"); axes[1].grid(alpha=.3, axis="y")
+plt.tight_layout(); plt.savefig(OUT / "figures/finetune.png", dpi=200); plt.show()
