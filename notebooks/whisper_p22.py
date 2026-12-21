@@ -182,3 +182,48 @@ def add_noise(x, snr_db, seed):
 audio = {lang: [np.asarray(a["array"], dtype=np.float32) for a in ds["audio"]] for lang, ds in fleurs.items()}
 refs  = {lang: list(ds["transcription"]) for lang, ds in fleurs.items()}
 conditions = {"clean": None, **{f"snr{s}": s for s in SNRS_DB}}
+
+# %% [markdown]
+# ## 3. Reproduction + robustness: 3 sizes × 2 languages × 4 noise conditions
+
+# %%
+rows, all_hyps = [], []
+for size in MODELS:
+    for lang in ["english", "urdu"]:
+        for cond, snr in conditions.items():
+            clips = audio[lang] if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(audio[lang])]
+            t0 = time.time()
+            hyps = transcribe(size, clips, lang)
+            dt = time.time() - t0
+            w, c = wer_cer(refs[lang], hyps, lang)
+            rows.append(dict(model=size, language=lang, condition=cond, snr_db=snr, wer=w, cer=c,
+                             seconds=dt, rtf=dt / sum(len(x) / SR for x in clips)))
+            all_hyps += [dict(model=size, language=lang, condition=cond, idx=i, ref=r, hyp=h)
+                         for i, (r, h) in enumerate(zip(refs[lang], hyps))]
+            print(f"{size:5s} {lang:7s} {cond:6s} WER {w:6.1f}  CER {c:6.1f}  ({dt:.0f}s)")
+res = pd.DataFrame(rows)
+res.to_csv(OUT / "wer_by_model_lang_noise.csv", index=False)
+pd.DataFrame(all_hyps).to_csv(OUT / "transcripts_fleurs.csv", index=False)
+res.pivot_table(index=["language", "condition"], columns="model", values="wer")[MODELS].round(1)
+
+# %%
+fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+params = {"tiny": 39, "base": 74, "small": 244}
+for ax, lang in zip(axes, ["english", "urdu"]):
+    for cond in conditions:
+        d = res[(res.language == lang) & (res.condition == cond)].set_index("model").loc[MODELS]
+        ax.plot([params[m] for m in MODELS], d.wer, marker="o", label=cond)
+    ax.set_xscale("log"); ax.set_xticks([params[m] for m in MODELS]); ax.set_xticklabels([f"{m}\n{params[m]}M" for m in MODELS])
+    ax.set_title(f"FLEURS {lang}"); ax.set_ylabel("WER (%)"); ax.grid(alpha=.3)
+axes[0].legend(title="condition")
+plt.tight_layout(); plt.savefig(OUT / "figures/wer_vs_model_size.png", dpi=200); plt.show()
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+xs = ["clean"] + [f"snr{s}" for s in SNRS_DB]
+for ax, lang in zip(axes, ["english", "urdu"]):
+    for m in MODELS:
+        d = res[(res.language == lang) & (res.model == m)].set_index("condition").loc[xs]
+        ax.plot(["clean", "20 dB", "10 dB", "0 dB"], d.wer, marker="o", label=m)
+    ax.set_title(f"FLEURS {lang}: WER vs noise"); ax.set_ylabel("WER (%)"); ax.set_xlabel("SNR"); ax.grid(alpha=.3)
+axes[0].legend(title="model")
+plt.tight_layout(); plt.savefig(OUT / "figures/wer_vs_noise.png", dpi=200); plt.show()
