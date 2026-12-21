@@ -306,3 +306,111 @@ axes[0].set_xlabel("step"); axes[0].set_ylabel("loss"); axes[0].set_title("Whisp
 p = ft_res.pivot(index="condition", columns="model", values="wer").loc[["clean", "snr10"]]
 p.plot.bar(ax=axes[1], rot=0); axes[1].set_ylabel("WER (%)"); axes[1].set_title("Urdu WER before vs after"); axes[1].grid(alpha=.3, axis="y")
 plt.tight_layout(); plt.savefig(OUT / "figures/finetune.png", dpi=200); plt.show()
+
+# %% [markdown]
+# ## 5. Additional work — code-switched Urdu–English with a vocabulary prompt
+# Our own consented recordings (private HF dataset) with manually checked transcripts. Whisper's `prompt_ids` puts text in the *previous-context* slot (`<|startofprev|>`), which the paper (§3.8 / Appendix) uses for long-form conditioning; here we use it to bias the decoder toward a short list of English technical terms that occur in code-switched speech.
+#
+# **Avoiding leakage:** the vocabulary is built from a held-out *prompt-building* half of the utterances (English-script / frequent English loanwords), and evaluated on the other half. Optionally a hand-written term list can be supplied in `MANUAL_TERMS`.
+#
+# **Metrics:** WER, **target-term accuracy** (fraction of target-term occurrences in the reference that appear in the hypothesis), and per-utterance **corrected** vs **introduced** errors (word-level edit operations that disappear vs appear when the prompt is added).
+
+# %%
+MANUAL_TERMS = []          # optional: e.g. ["meeting", "deadline", "server"]
+CS_MODEL = "small"
+cs_ok = bool(CS_DATASET)
+if cs_ok:
+    cs = load_dataset(CS_DATASET, token=HF_TOKEN)
+    cs = cs[list(cs.keys())[0]] if hasattr(cs, "keys") else cs
+    audio_col = next(c for c, f in cs.features.items() if isinstance(f, Audio))
+    text_col = next(c for c in ["transcription", "transcript", "sentence", "text", "normalized_text"] if c in cs.column_names)
+    cs = cs.cast_column(audio_col, Audio(sampling_rate=SR))
+    print(cs, "\naudio:", audio_col, "text:", text_col)
+else:
+    print("Set CS_DATASET to run this section.")
+
+# %%
+LATIN = re.compile(r"[A-Za-z][A-Za-z'\-]+")
+STOP = set("the a an of to and in is it for on be as at by or i you we he she they this that with".split())
+
+def latin_terms(texts, k=40):
+    from collections import Counter
+    cnt = Counter(w.lower() for t in texts for w in LATIN.findall(t) if w.lower() not in STOP and len(w) > 2)
+    return [w for w, _ in cnt.most_common(k)]
+
+def term_hits(ref, hyp, terms):
+    r = normalize(ref, "urdu").split(); h = set(normalize(hyp, "urdu").split())
+    occ = [w for w in r if w in terms]
+    return len(occ), sum(w in h for w in occ)
+
+def edit_ops(ref, hyp):
+    ref, hyp = normalize(ref, "urdu"), normalize(hyp, "urdu")
+    if not ref.strip():
+        return set()
+    out = jiwer.process_words(ref, hyp or "<empty>")
+    errs = set()
+    for chunk in out.alignments[0]:
+        if chunk.type != "equal":
+            errs.add((chunk.type, chunk.ref_start_idx, " ".join(out.references[0][chunk.ref_start_idx:chunk.ref_end_idx])))
+    return errs
+
+if cs_ok:
+    idx = list(range(len(cs))); random.Random(SEED).shuffle(idx)
+    half = len(idx) // 2
+    build_idx, eval_idx = idx[:half], idx[half:]
+    build_texts = [cs[i][text_col] for i in build_idx]
+    terms = MANUAL_TERMS or latin_terms(build_texts)
+    if len(terms) < 5:   # transcripts written fully in Urdu script: fall back to frequent content words
+        from collections import Counter
+        cnt = Counter(w for t in build_texts for w in normalize(t, "urdu").split() if len(w) > 3)
+        terms = [w for w, _ in cnt.most_common(30)]
+    prompt = ", ".join(terms[:30])                    # keep well under Whisper's 224-token prompt budget
+    print("prompt:", prompt)
+    ev_audio = [np.asarray(cs[i][audio_col]["array"], dtype=np.float32) for i in eval_idx]
+    ev_ref = [cs[i][text_col] for i in eval_idx]
+    term_set = set(normalize(" ".join(terms), "urdu").split())
+
+    cs_rows, cs_detail, cs_change = [], [], []
+    for cond, snr in [("clean", None), ("snr10", 10)]:
+        clips = ev_audio if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(ev_audio)]
+        h0 = transcribe(CS_MODEL, clips, "urdu")
+        h1 = transcribe(CS_MODEL, clips, "urdu", prompt=prompt)
+        for name, hyps in [("no prompt", h0), ("vocab prompt", h1)]:
+            w, c = wer_cer(ev_ref, hyps, "urdu")
+            n_occ = n_hit = 0
+            for r, h in zip(ev_ref, hyps):
+                o, k = term_hits(r, h, term_set); n_occ += o; n_hit += k
+            cs_rows.append(dict(condition=cond, setting=name, wer=w, cer=c,
+                                term_acc=100 * n_hit / max(n_occ, 1), term_occurrences=n_occ))
+        corrected = introduced = 0
+        for i, (r, a, b) in enumerate(zip(ev_ref, h0, h1)):
+            e0, e1 = edit_ops(r, a), edit_ops(r, b)
+            corrected += len(e0 - e1); introduced += len(e1 - e0)
+            cs_detail.append(dict(condition=cond, idx=eval_idx[i], ref=r, no_prompt=a, with_prompt=b,
+                                  corrected=len(e0 - e1), introduced=len(e1 - e0)))
+        cs_change.append(dict(condition=cond, corrected_errors=corrected, introduced_errors=introduced))
+    cs_res = pd.DataFrame(cs_rows); cs_res.to_csv(OUT / "codeswitch_prompt.csv", index=False)
+    pd.DataFrame(cs_change).to_csv(OUT / "codeswitch_error_changes.csv", index=False)
+    display(pd.DataFrame(cs_change))
+    cs_det = pd.DataFrame(cs_detail); cs_det.to_csv(OUT / "codeswitch_examples.csv", index=False)
+    json.dump({"dataset_size": len(cs), "eval_utts": len(eval_idx), "terms": terms[:30], "model": CS_MODEL},
+              open(OUT / "codeswitch_meta.json", "w"), ensure_ascii=False, indent=1)
+    display(cs_res.round(1))
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+    cs_res.pivot(index="condition", columns="setting", values="wer").plot.bar(ax=axes[0], rot=0)
+    axes[0].set_ylabel("WER (%)"); axes[0].set_title(f"Code-switched set — WER (whisper-{CS_MODEL})")
+    cs_res.pivot(index="condition", columns="setting", values="term_acc").plot.bar(ax=axes[1], rot=0)
+    axes[1].set_ylabel("target-term accuracy (%)"); axes[1].set_title("Target-term accuracy")
+    for a in axes: a.grid(alpha=.3, axis="y")
+    plt.tight_layout(); plt.savefig(OUT / "figures/codeswitch_prompt.png", dpi=200); plt.show()
+
+# %%
+if cs_ok:
+    d = cs_det[cs_det.condition == "clean"]
+    print("=== prompt CORRECTED errors (examples) ===")
+    for _, r in d.sort_values("corrected", ascending=False).head(3).iterrows():
+        print(f"REF : {r.ref}\nNO  : {r.no_prompt}\nWITH: {r.with_prompt}\n")
+    print("=== prompt INTRODUCED errors (examples) ===")
+    for _, r in d.sort_values("introduced", ascending=False).head(3).iterrows():
+        print(f"REF : {r.ref}\nNO  : {r.no_prompt}\nWITH: {r.with_prompt}\n")
