@@ -25,7 +25,7 @@
 # ## 0. Setup
 
 # %%
-# !pip -q install "datasets>=2.19,<4.0" "transformers>=4.44,<4.47" "accelerate>=0.33" jiwer==3.0.4 evaluate soundfile librosa gradio
+# Dependencies (same pins as requirements.txt): pip -q install "datasets>=2.19,<4.0" "transformers>=4.44,<4.47" "accelerate>=0.33" jiwer==3.0.4 evaluate soundfile librosa gradio
 import importlib, subprocess, sys
 def _pip(*pkgs):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=False)
@@ -33,6 +33,7 @@ _pip("datasets>=2.19,<4.0", "transformers>=4.44,<4.47", "accelerate>=0.33", "jiw
 
 # %%
 import os, json, time, random, re, math, gc, unicodedata
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")   # one GPU: Kaggle's T4 x2 makes Trainer use slow DataParallel for a 39M model
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -61,6 +62,12 @@ MODELS = ["tiny", "base", "small"]
 SNRS_DB = [20, 10, 0]     # three noise levels; "clean" is evaluated separately
 BATCH = 16
 SR = 16_000
+
+# Run switches. With False, the section loads our saved results from the GitHub repo instead of recomputing
+# (useful for re-running only the code-switched part without spending another 30 GPU-minutes).
+RUN_FLEURS = True
+RUN_FINETUNE = True
+REPO_RAW = "https://raw.githubusercontent.com/Azizkhan22/cs417-whisper-p22/main/results/"
 
 # %% [markdown]
 # ### Hugging Face token (only needed for our private code-switched dataset)
@@ -188,7 +195,7 @@ conditions = {"clean": None, **{f"snr{s}": s for s in SNRS_DB}}
 
 # %%
 rows, all_hyps = [], []
-for size in MODELS:
+for size in (MODELS if RUN_FLEURS else []):
     for lang in ["english", "urdu"]:
         for cond, snr in conditions.items():
             clips = audio[lang] if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(audio[lang])]
@@ -201,9 +208,13 @@ for size in MODELS:
             all_hyps += [dict(model=size, language=lang, condition=cond, idx=i, ref=r, hyp=h)
                          for i, (r, h) in enumerate(zip(refs[lang], hyps))]
             print(f"{size:5s} {lang:7s} {cond:6s} WER {w:6.1f}  CER {c:6.1f}  ({dt:.0f}s)")
-res = pd.DataFrame(rows)
-res.to_csv(OUT / "wer_by_model_lang_noise.csv", index=False)
-pd.DataFrame(all_hyps).to_csv(OUT / "transcripts_fleurs.csv", index=False)
+if RUN_FLEURS:
+    res = pd.DataFrame(rows)
+    res.to_csv(OUT / "wer_by_model_lang_noise.csv", index=False)
+    pd.DataFrame(all_hyps).to_csv(OUT / "transcripts_fleurs.csv", index=False)
+else:
+    res = pd.read_csv(REPO_RAW + "wer_by_model_lang_noise.csv")
+    all_hyps = pd.read_csv(REPO_RAW + "transcripts_fleurs.csv").fillna("").to_dict(orient="records")
 res.pivot_table(index=["language", "condition"], columns="model", values="wer")[MODELS].round(1)
 
 # %%
@@ -238,66 +249,72 @@ from transformers import Seq2SeqTrainingArguments, Seq2SeqTrainer
 
 FT_STEPS = 600
 FT_DIR = Path("/kaggle/working/whisper-tiny-ur" if ON_KAGGLE else "whisper-tiny-ur")
-ft_proc = WhisperProcessor.from_pretrained("openai/whisper-tiny", language="urdu", task="transcribe")
-ur_train = load_fleurs("ur_pk", "train")
-ur_dev = load_fleurs("ur_pk", "validation", 100)
-print("Urdu train clips:", len(ur_train))
+if RUN_FINETUNE:
+    ft_proc = WhisperProcessor.from_pretrained("openai/whisper-tiny", language="urdu", task="transcribe")
+    ur_train = load_fleurs("ur_pk", "train")
+    ur_dev = load_fleurs("ur_pk", "validation", 100)
+    print("Urdu train clips:", len(ur_train))
 
-def prep(batch):
-    a = batch["audio"]
-    batch["input_features"] = ft_proc.feature_extractor(a["array"], sampling_rate=SR).input_features[0]
-    batch["labels"] = ft_proc.tokenizer(batch["transcription"]).input_ids
-    return batch
-keep_cols = ["input_features", "labels"]
-ur_train_p = ur_train.map(prep, remove_columns=[c for c in ur_train.column_names if c not in keep_cols])
-ur_dev_p = ur_dev.map(prep, remove_columns=[c for c in ur_dev.column_names if c not in keep_cols])
+    def prep(batch):
+        a = batch["audio"]
+        batch["input_features"] = ft_proc.feature_extractor(a["array"], sampling_rate=SR).input_features[0]
+        batch["labels"] = ft_proc.tokenizer(batch["transcription"]).input_ids
+        return batch
+    keep_cols = ["input_features", "labels"]
+    ur_train_p = ur_train.map(prep, remove_columns=[c for c in ur_train.column_names if c not in keep_cols])
+    ur_dev_p = ur_dev.map(prep, remove_columns=[c for c in ur_dev.column_names if c not in keep_cols])
 
-@dataclass
-class Collator:
-    processor: WhisperProcessor
-    decoder_start_token_id: int
-    def __call__(self, feats):
-        inp = self.processor.feature_extractor.pad([{"input_features": f["input_features"]} for f in feats], return_tensors="pt")
-        lab = self.processor.tokenizer.pad([{"input_ids": f["labels"]} for f in feats], return_tensors="pt")
-        labels = lab["input_ids"].masked_fill(lab.attention_mask.ne(1), -100)
-        if (labels[:, 0] == self.decoder_start_token_id).all():
-            labels = labels[:, 1:]
-        inp["labels"] = labels
-        return inp
+    @dataclass
+    class Collator:
+        processor: WhisperProcessor
+        decoder_start_token_id: int
+        def __call__(self, feats):
+            inp = self.processor.feature_extractor.pad([{"input_features": f["input_features"]} for f in feats], return_tensors="pt")
+            lab = self.processor.tokenizer.pad([{"input_ids": f["labels"]} for f in feats], return_tensors="pt")
+            labels = lab["input_ids"].masked_fill(lab.attention_mask.ne(1), -100)
+            if (labels[:, 0] == self.decoder_start_token_id).all():
+                labels = labels[:, 1:]
+            inp["labels"] = labels
+            return inp
 
-ft_model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-tiny")
-ft_model.generation_config.language = "urdu"
-ft_model.generation_config.task = "transcribe"
-ft_model.generation_config.forced_decoder_ids = None
+    ft_model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-tiny")
+    ft_model.generation_config.language = "urdu"
+    ft_model.generation_config.task = "transcribe"
+    ft_model.generation_config.forced_decoder_ids = None
 
-args = Seq2SeqTrainingArguments(
-    output_dir=str(FT_DIR), per_device_train_batch_size=16, gradient_accumulation_steps=1,
-    learning_rate=1e-5, warmup_steps=50, max_steps=FT_STEPS, fp16=(DEVICE == "cuda"),
-    eval_strategy="steps", eval_steps=100, save_strategy="no", logging_steps=25,
-    per_device_eval_batch_size=16, predict_with_generate=False, report_to="none",
-    dataloader_num_workers=2, seed=SEED)
-trainer = Seq2SeqTrainer(model=ft_model, args=args, train_dataset=ur_train_p, eval_dataset=ur_dev_p,
-                         data_collator=Collator(ft_proc, ft_model.config.decoder_start_token_id))
-t0 = time.time(); trainer.train(); ft_minutes = (time.time() - t0) / 60
-trainer.save_model(str(FT_DIR)); ft_proc.save_pretrained(str(FT_DIR))
-log = pd.DataFrame(trainer.state.log_history); log.to_csv(OUT / "finetune_log.csv", index=False)
-print(f"fine-tune took {ft_minutes:.1f} min")
-del trainer, ft_model; gc.collect(); torch.cuda.empty_cache()
+    args = Seq2SeqTrainingArguments(
+        output_dir=str(FT_DIR), per_device_train_batch_size=16, gradient_accumulation_steps=1,
+        learning_rate=1e-5, warmup_steps=50, max_steps=FT_STEPS, fp16=(DEVICE == "cuda"),
+        eval_strategy="steps", eval_steps=100, save_strategy="no", logging_steps=25,
+        per_device_eval_batch_size=16, predict_with_generate=False, report_to="none",
+        dataloader_num_workers=2, seed=SEED)
+    trainer = Seq2SeqTrainer(model=ft_model, args=args, train_dataset=ur_train_p, eval_dataset=ur_dev_p,
+                             data_collator=Collator(ft_proc, ft_model.config.decoder_start_token_id))
+    t0 = time.time(); trainer.train(); ft_minutes = (time.time() - t0) / 60
+    trainer.save_model(str(FT_DIR)); ft_proc.save_pretrained(str(FT_DIR))
+    log = pd.DataFrame(trainer.state.log_history); log.to_csv(OUT / "finetune_log.csv", index=False)
+    print(f"fine-tune took {ft_minutes:.1f} min")
+    del trainer, ft_model; gc.collect(); torch.cuda.empty_cache()
+
 
 # %%
-ft_rows = []
-for label, mdl in [("whisper-tiny (zero-shot)", "tiny"), ("whisper-tiny (fine-tuned)", str(FT_DIR))]:
-    for cond, snr in [("clean", None), ("snr10", 10)]:
-        clips = audio["urdu"] if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(audio["urdu"])]
-        hyps = transcribe(mdl, clips, "urdu")
-        w, c = wer_cer(refs["urdu"], hyps, "urdu")
-        ft_rows.append(dict(model=label, condition=cond, wer=w, cer=c))
-        if cond == "clean":
-            tag = "zeroshot" if mdl == "tiny" else "finetuned"
-            pd.DataFrame(dict(ref=refs["urdu"], hyp=hyps)).to_csv(OUT / f"transcripts_urdu_tiny_{tag}.csv", index=False)
-        print(label, cond, round(w, 1), round(c, 1))
-ft_res = pd.DataFrame(ft_rows); ft_res.to_csv(OUT / "finetune_wer.csv", index=False)
-json.dump({"steps": FT_STEPS, "train_clips": len(ur_train), "minutes": ft_minutes}, open(OUT / "finetune_meta.json", "w"), indent=1)
+if RUN_FINETUNE:
+    ft_rows = []
+    for label, mdl in [("whisper-tiny (zero-shot)", "tiny"), ("whisper-tiny (fine-tuned)", str(FT_DIR))]:
+        for cond, snr in [("clean", None), ("snr10", 10)]:
+            clips = audio["urdu"] if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(audio["urdu"])]
+            hyps = transcribe(mdl, clips, "urdu")
+            w, c = wer_cer(refs["urdu"], hyps, "urdu")
+            ft_rows.append(dict(model=label, condition=cond, wer=w, cer=c))
+            if cond == "clean":
+                tag = "zeroshot" if mdl == "tiny" else "finetuned"
+                pd.DataFrame(dict(ref=refs["urdu"], hyp=hyps)).to_csv(OUT / f"transcripts_urdu_tiny_{tag}.csv", index=False)
+            print(label, cond, round(w, 1), round(c, 1))
+    ft_res = pd.DataFrame(ft_rows); ft_res.to_csv(OUT / "finetune_wer.csv", index=False)
+    json.dump({"steps": FT_STEPS, "train_clips": len(ur_train), "minutes": ft_minutes}, open(OUT / "finetune_meta.json", "w"), indent=1)
+else:
+    ft_res = pd.read_csv(REPO_RAW + "finetune_wer.csv")
+    log = pd.read_csv(REPO_RAW + "finetune_log.csv")
 
 fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
 tr = log.dropna(subset=["loss"]); ev = log.dropna(subset=["eval_loss"])
@@ -444,18 +461,18 @@ s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "rep
 # Whisper is an encoder–decoder Transformer over 80-channel log-Mel spectrograms (30 s windows, 2 conv layers → 1500 encoder frames). Averaging the decoder's cross-attention over the last layers shows which audio frames each output token "looks at"; a roughly monotonic diagonal means the alignment is healthy.
 
 # %%
+@torch.inference_mode()
 def internals_figure(wave, size="small", lang="english", path=None):
     proc, model = get_model(size)
     feats = proc.feature_extractor(wave, sampling_rate=SR, return_tensors="pt").input_features.to(DEVICE, DTYPE)
-    with torch.inference_mode():
-        gen = model.generate(feats, language={"english": "en", "urdu": "ur"}[lang], task="transcribe",
-                             max_new_tokens=120, return_dict_in_generate=True)
+    gen = model.generate(feats, language={"english": "en", "urdu": "ur"}[lang], task="transcribe",
+                         max_new_tokens=120, return_dict_in_generate=True)
     toks = gen.sequences[0]
     out = model(input_features=feats, decoder_input_ids=toks[None], output_attentions=True)
     att = torch.stack(out.cross_attentions[-2:])[:, 0].mean(dim=(0, 1)).float().cpu().numpy()  # (dec_len, 1500)
     n_frames = min(1500, int(len(wave) / SR * 50) + 5)
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), gridspec_kw=dict(height_ratios=[1, 1.4]))
-    axes[0].imshow(feats[0, :, :n_frames * 2].float().cpu(), aspect="auto", origin="lower", cmap="magma")
+    axes[0].imshow(feats[0, :, :n_frames * 2].float().cpu().numpy(), aspect="auto", origin="lower", cmap="magma")
     axes[0].set_title("log-Mel input (80 channels)"); axes[0].set_ylabel("Mel bin")
     axes[1].imshow(att[:, :n_frames], aspect="auto", cmap="viridis")
     axes[1].set_title("decoder cross-attention (last 2 layers, mean over heads)")
