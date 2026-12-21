@@ -126,3 +126,59 @@ def wer_cer(refs, hyps, lang):
     keep = [i for i, x in enumerate(r) if x.strip()]
     r = [r[i] for i in keep]; h = [h[i] for i in keep]
     return 100 * jiwer.wer(r, h), 100 * jiwer.cer(r, h)
+
+# %% [markdown]
+# ## 2. Transcription helper
+# Language and task are forced (`language=…, task="transcribe"`) so we measure recognition, not language ID. Greedy decoding, fp16 on GPU, batched.
+
+# %%
+_model_cache = {}
+def get_model(size_or_path):
+    name = size_or_path if ("/" in size_or_path or Path(size_or_path).exists()) else f"openai/whisper-{size_or_path}"
+    if name not in _model_cache:
+        for k in list(_model_cache):          # keep at most one model in GPU memory
+            del _model_cache[k]
+        gc.collect(); torch.cuda.empty_cache() if DEVICE == "cuda" else None
+        proc = WhisperProcessor.from_pretrained(name)
+        model = WhisperForConditionalGeneration.from_pretrained(name, torch_dtype=DTYPE, attn_implementation="eager").to(DEVICE).eval()
+        _model_cache[name] = (proc, model)
+    return _model_cache[name]
+
+@torch.inference_mode()
+def transcribe(size_or_path, audios, lang, batch=BATCH, prompt=None):
+    proc, model = get_model(size_or_path)
+    lang_code = {"english": "en", "urdu": "ur"}[lang]
+    prompt_ids = None
+    if prompt:
+        prompt_ids = proc.get_prompt_ids(prompt, return_tensors="pt").to(DEVICE)
+    out = []
+    for i in range(0, len(audios), batch):
+        chunk = audios[i:i + batch]
+        feats = proc.feature_extractor(chunk, sampling_rate=SR, return_tensors="pt").input_features.to(DEVICE, DTYPE)
+        kw = dict(language=lang_code, task="transcribe", max_new_tokens=200)
+        if prompt_ids is not None:
+            # prompt conditioning is applied per sample; run the batch one by one
+            for f in feats:
+                ids = model.generate(f[None], prompt_ids=prompt_ids, **kw)
+                txt = proc.batch_decode(ids, skip_special_tokens=True)[0]
+                out.append(txt[len(prompt):].strip() if txt.strip().startswith(prompt.strip()) else txt.strip())
+        else:
+            ids = model.generate(feats, **kw)
+            out.extend(t.strip() for t in proc.batch_decode(ids, skip_special_tokens=True))
+    return out
+
+# %% [markdown]
+# ### Noise
+# White Gaussian noise added at a target SNR: $\sigma_n^2 = P_{signal} / 10^{SNR/10}$. A fixed RNG seed per clip means every model hears the *same* noisy audio.
+
+# %%
+def add_noise(x, snr_db, seed):
+    rng = np.random.default_rng(seed)
+    x = np.asarray(x, dtype=np.float32)
+    p_sig = np.mean(x ** 2) + 1e-12
+    noise = rng.normal(0, math.sqrt(p_sig / 10 ** (snr_db / 10)), size=x.shape).astype(np.float32)
+    return x + noise
+
+audio = {lang: [np.asarray(a["array"], dtype=np.float32) for a in ds["audio"]] for lang, ds in fleurs.items()}
+refs  = {lang: list(ds["transcription"]) for lang, ds in fleurs.items()}
+conditions = {"clean": None, **{f"snr{s}": s for s in SNRS_DB}}
