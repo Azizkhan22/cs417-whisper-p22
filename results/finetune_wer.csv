@@ -1,0 +1,5 @@
+model,condition,wer,cer
+whisper-tiny (zero-shot),clean,75.65529622980252,39.16746259153136
+whisper-tiny (zero-shot),snr10,95.79892280071813,57.219038522763455
+whisper-tiny (fine-tuned),clean,51.34649910233393,21.23527539000318
+whisper-tiny (fine-tuned),snr10,65.56552962298025,31.088825214899714
