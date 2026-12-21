@@ -1,0 +1,32 @@
+\section{The Paper}
+\label{sec:paper}
+
+\paragraph{The problem before Whisper.}
+By 2020, the best speech recognisers were built in one of two ways.
+\emph{Supervised} systems were trained on a few thousand hours of carefully transcribed audio (e.g.\ LibriSpeech, 960\,h).
+They scored very well on their own test set but broke easily on other microphones, accents or background noise.
+\emph{Self-supervised} encoders such as wav2vec\,2.0 learnt good audio features from a million hours of \emph{unlabelled} audio, but still needed a task-specific fine-tuning stage and a decoder before they could transcribe anything.
+Both approaches gave models that look ``super-human'' on the benchmark they were tuned on and much worse everywhere else~\cite{radford2023whisper}.
+
+\paragraph{Key idea.}
+Whisper drops both the fine-tuning stage and the clean-data requirement.
+It trains one ordinary encoder--decoder Transformer on \textbf{680{,}000 hours} of audio paired with transcripts found on the internet.
+This data is \emph{weakly supervised}: the transcripts are noisy, but there is a very large amount of it, and it covers 97 languages (117k\,h of it non-English) as well as translation into English.
+Three design choices make this work:
+\begin{itemize}\itemsep0pt
+  \item \textbf{Simple architecture.} 80-channel log-Mel spectrogram of a 30\,s window $\rightarrow$ two 1-D convolutions $\rightarrow$ Transformer encoder; a Transformer decoder predicts text tokens with cross-attention to the encoder. Sizes go from \emph{tiny} (39M) to \emph{large} (1.55B).
+  \item \textbf{Multitask format with special tokens.} The decoder is prompted with special tokens: \texttt{<|startof\allowbreak transcript|>}, a language token such as \texttt{<|ur|>}, a task token (\texttt{<|transcribe|>} or \texttt{<|translate|>}) and optionally \texttt{<|notimestamps|>}. The same model therefore does language ID, transcription, translation and timestamping. Optional previous-context text goes after \texttt{<|startof\allowbreak prev|>}; we use this slot in our additional work (Sec.~\ref{sec:cs}).
+  \item \textbf{Data filtering.} Heuristics remove machine-generated transcripts and audio whose spoken language does not match its transcript.
+\end{itemize}
+
+\paragraph{Results.}
+Evaluated \emph{zero-shot} (no fine-tuning on any test distribution), Whisper large-v2 matches supervised LibriSpeech models on LibriSpeech clean but makes \textbf{55\% fewer errors on average across other English test sets}, close to human robustness.
+It also degrades gracefully as additive noise increases.
+Its multilingual WER falls steadily as model size and the amount of training audio for a language grow; for FLEURS the paper reports a strong log-linear relation between hours of training data and WER.
+
+\paragraph{Limitations (from the paper and the community).}
+(i) Low-resource languages remain weak: Urdu had only a few hundred hours of training audio.
+(ii) Long-form decoding can hallucinate or get stuck repeating itself; the authors need beam search, temperature fallback and heuristics to control this.
+(iii) Because the data is weakly labelled, the model learns the transcript \emph{style} of the internet, and normalisation choices change the reported WER noticeably.
+(iv) The models are large; only the smaller ones run comfortably on free hardware, and those are the ones that degrade most.
+(v) Code-switching (two languages inside one utterance) is not studied in the paper. This is our additional work.
