@@ -466,3 +466,45 @@ def internals_figure(wave, size="small", lang="english", path=None):
     return fig, text
 
 fig, txt = internals_figure(audio["english"][0], "small", "english", OUT / "figures/internals_english.png"); plt.show(); print(txt)
+
+# %% [markdown]
+# ## 8. Results summary (saved for the report)
+
+# %%
+summary = {
+    "fleurs_clean_wer": res[res.condition == "clean"].pivot(index="model", columns="language", values="wer").round(2).to_dict(),
+    "fleurs_noise_wer": res.pivot_table(index=["language", "model"], columns="condition", values="wer").round(2).reset_index().to_dict(orient="records"),
+    "finetune": ft_res.round(2).to_dict(orient="records"),
+    "codeswitch": cs_res.round(2).to_dict(orient="records") if cs_ok else None,
+    "gpu": torch.cuda.get_device_name(0) if DEVICE == "cuda" else "cpu",
+}
+json.dump(summary, open(OUT / "summary.json", "w"), indent=1, ensure_ascii=False)
+print(json.dumps(summary, indent=1, ensure_ascii=False)[:3000])
+
+# %% [markdown]
+# ## 9. Gradio demo
+# Input panel (microphone or upload), model and language choice, optional vocabulary prompt → transcript + the internals view. Set `LAUNCH_DEMO = True` to run it (it blocks the notebook while running, so it is off for "Run all").
+
+# %%
+LAUNCH_DEMO = False
+import gradio as gr
+def demo_fn(audio_in, size, lang, prompt):
+    if audio_in is None: return "", None
+    sr, wav = audio_in
+    wav = wav.astype(np.float32); wav = wav.mean(1) if wav.ndim > 1 else wav
+    if np.abs(wav).max() > 1: wav = wav / 32768.0
+    if sr != SR:
+        import librosa; wav = librosa.resample(wav, orig_sr=sr, target_sr=SR)
+    mdl = str(FT_DIR) if size == "tiny (Urdu fine-tuned)" else size
+    text = transcribe(mdl, [wav], lang, prompt=prompt or None)[0]
+    fig, _ = internals_figure(wav, mdl, lang)
+    return text, fig
+demo = gr.Interface(demo_fn,
+    [gr.Audio(sources=["microphone", "upload"], type="numpy", label="Speech"),
+     gr.Dropdown(["tiny", "base", "small", "tiny (Urdu fine-tuned)"], value="small", label="Model"),
+     gr.Radio(["english", "urdu"], value="urdu", label="Language"),
+     gr.Textbox(label="Vocabulary prompt (optional)", placeholder="meeting, deadline, server")],
+    [gr.Textbox(label="Transcript"), gr.Plot(label="Model internals")],
+    title="Whisper — CS417 Group 14 (P22)")
+if LAUNCH_DEMO:
+    demo.launch(share=True, debug=True)
