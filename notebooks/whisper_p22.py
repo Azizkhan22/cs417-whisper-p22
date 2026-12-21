@@ -65,8 +65,8 @@ SR = 16_000
 
 # Run switches. With False, the section loads our saved results from the GitHub repo instead of recomputing
 # (useful for re-running only the code-switched part without spending another 30 GPU-minutes).
-RUN_FLEURS = True
-RUN_FINETUNE = True
+RUN_FLEURS = False
+RUN_FINETUNE = False
 REPO_RAW = "https://raw.githubusercontent.com/Azizkhan22/cs417-whisper-p22/main/results/"
 
 # %% [markdown]
