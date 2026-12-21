@@ -1,0 +1,15 @@
+__pycache__/
+.ipynb_checkpoints/
+whisper-tiny-ur/
+*.safetensors
+*.bin
+.env
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.bbl
+report/*.blg
+report/*.synctex.gz
+report/*.fls
+report/*.fdb_latexmk

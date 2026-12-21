@@ -1,0 +1,11 @@
+torch>=2.1
+transformers>=4.44,<4.47
+datasets>=2.19,<4.0
+accelerate>=0.33
+jiwer==3.0.4
+soundfile
+librosa
+numpy
+pandas
+matplotlib
+gradio>=4.40
