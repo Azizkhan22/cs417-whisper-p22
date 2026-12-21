@@ -414,3 +414,55 @@ if cs_ok:
     print("=== prompt INTRODUCED errors (examples) ===")
     for _, r in d.sort_values("introduced", ascending=False).head(3).iterrows():
         print(f"REF : {r.ref}\nNO  : {r.no_prompt}\nWITH: {r.with_prompt}\n")
+
+# %% [markdown]
+# ## 6. Error analysis (FLEURS)
+# Which error types dominate? We break WER into substitutions / deletions / insertions per model and language (clean), and list the worst Urdu utterances for whisper-small — useful for spotting hallucination/repetition loops (a known Whisper failure mode, paper §6).
+
+# %%
+th = pd.DataFrame(all_hyps)
+ea = []
+for (m, lang), g in th[th.condition == "clean"].groupby(["model", "language"]):
+    r = [normalize(x, lang) for x in g.ref]; h = [normalize(x, lang) for x in g.hyp]
+    o = jiwer.process_words(r, h); n = sum(len(x.split()) for x in r)
+    ea.append(dict(model=m, language=lang, sub=100 * o.substitutions / n, dele=100 * o.deletions / n, ins=100 * o.insertions / n))
+ea = pd.DataFrame(ea); ea.to_csv(OUT / "error_types.csv", index=False)
+ax = ea.set_index(["language", "model"]).loc[[(l, m) for l in ["english", "urdu"] for m in MODELS]].plot.bar(stacked=True, figsize=(9, 3.8), rot=30)
+ax.set_ylabel("% of reference words"); ax.set_title("Error types (clean)"); plt.tight_layout()
+plt.savefig(OUT / "figures/error_types.png", dpi=200); plt.show()
+
+def rep_ratio(t):
+    w = t.split(); return 0 if len(w) < 4 else 1 - len(set(w)) / len(w)
+s = th[(th.model == "small") & (th.language == "urdu") & (th.condition == "clean")].copy()
+s["utt_wer"] = [100 * jiwer.wer(normalize(r, "urdu") or "x", normalize(h, "urdu") or "<empty>") for r, h in zip(s.ref, s.hyp)]
+s["repetition"] = s.hyp.map(rep_ratio)
+s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "repetition"]].to_csv(OUT / "worst_urdu_small.csv", index=False)
+s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "repetition"]]
+
+# %% [markdown]
+# ## 7. Inside the model — log-Mel input and decoder cross-attention
+# Whisper is an encoder–decoder Transformer over 80-channel log-Mel spectrograms (30 s windows, 2 conv layers → 1500 encoder frames). Averaging the decoder's cross-attention over the last layers shows which audio frames each output token "looks at"; a roughly monotonic diagonal means the alignment is healthy.
+
+# %%
+def internals_figure(wave, size="small", lang="english", path=None):
+    proc, model = get_model(size)
+    feats = proc.feature_extractor(wave, sampling_rate=SR, return_tensors="pt").input_features.to(DEVICE, DTYPE)
+    with torch.inference_mode():
+        gen = model.generate(feats, language={"english": "en", "urdu": "ur"}[lang], task="transcribe",
+                             max_new_tokens=120, return_dict_in_generate=True)
+    toks = gen.sequences[0]
+    out = model(input_features=feats, decoder_input_ids=toks[None], output_attentions=True)
+    att = torch.stack(out.cross_attentions[-2:])[:, 0].mean(dim=(0, 1)).float().cpu().numpy()  # (dec_len, 1500)
+    n_frames = min(1500, int(len(wave) / SR * 50) + 5)
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), gridspec_kw=dict(height_ratios=[1, 1.4]))
+    axes[0].imshow(feats[0, :, :n_frames * 2].float().cpu(), aspect="auto", origin="lower", cmap="magma")
+    axes[0].set_title("log-Mel input (80 channels)"); axes[0].set_ylabel("Mel bin")
+    axes[1].imshow(att[:, :n_frames], aspect="auto", cmap="viridis")
+    axes[1].set_title("decoder cross-attention (last 2 layers, mean over heads)")
+    axes[1].set_xlabel("encoder frame (20 ms)"); axes[1].set_ylabel("output token")
+    plt.tight_layout()
+    if path: plt.savefig(path, dpi=200)
+    text = proc.decode(toks, skip_special_tokens=True)
+    return fig, text
+
+fig, txt = internals_figure(audio["english"][0], "small", "english", OUT / "figures/internals_english.png"); plt.show(); print(txt)
