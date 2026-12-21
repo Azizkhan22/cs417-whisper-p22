@@ -1,0 +1,16 @@
+\section{Limitations, Contributions and What We Learned}
+\label{sec:conclusion}
+
+\paragraph{Limitations.} 100 clips per language give confidence intervals of a few WER points, so small differences (e.g.\ Urdu \textit{small} clean vs 20\,dB) are not significant.
+We used white noise only; real babble, music or reverberation may behave differently.
+We used greedy decoding, which exaggerates repetition loops compared with the paper's full decoding strategy.
+Our fine-tuning used one learning rate and one step budget.
+For the code-switched study (Sec.~\ref{sec:cs}), the speakers read shared scripts, so the vocabulary prompt is evaluated on new speakers but on known sentences.
+
+\paragraph{What we learned.} (i) Whisper's headline claims reproduce at small scale: bigger is better and more robust, and the gap between a high- and a low-resource language is large.
+(ii) Text normalisation is half the metric. Our Urdu numbers changed noticeably once Arabic/Urdu code points were unified.
+(iii) The worst errors are decoding failures (loops), not acoustic confusions. Cheap decoding safeguards would remove a large share of the Urdu WER.
+(iv) A few minutes of fine-tuning give large gains for a low-resource language.
+
+\paragraph{Contributions.} Aziz Ullah and Bismillah planned the experiments together and are both responsible for every part of this report.
+The code-switched test set was recorded and transcribed for our final-year project.

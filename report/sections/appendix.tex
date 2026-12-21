@@ -1,0 +1,25 @@
+\section{Bug Diary}
+\label{app:bugs}
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Fine-tuned model loaded as \texttt{openai/\allowbreak whisper-whisper-tiny-ur}.} Our loader added the \texttt{openai/whisper-} prefix to any name without a slash. On Colab the checkpoint path \texttt{whisper-tiny-ur} has no slash, so it was treated as a Hub model id. \emph{Fix:} check \texttt{Path(name).exists()} first.
+  \item \textbf{No cross-attention returned.} With the default SDPA attention, Transformers does not return attention weights, so \texttt{out.cross\_attentions} was \texttt{None}. \emph{Fix:} load models with \texttt{attn\_implementation="eager"}.
+  \item \textbf{Same Urdu word counted as an error.} FLEURS references sometimes use Arabic \emph{yeh}/\emph{kaf} (\ur{ي}, \ur{ك}) where Whisper outputs the Urdu forms (\ur{ی}, \ur{ک}). This inflated WER. \emph{Fix:} NFKC normalisation and a code-point map before \texttt{BasicTextNormalizer}.
+  \item \textbf{\texttt{jiwer} crashed on empty strings.} Utterance-level WER raised an error when a hypothesis normalised to an empty string (e.g.\ when Whisper output only punctuation). \emph{Fix:} substitute a placeholder token so it counts as all deletions/substitutions.
+  \item \textbf{Prompt text leaking into the transcript.} With \texttt{prompt\_ids}, some Transformers versions return the prompt as part of the decoded string. \emph{Fix:} strip the prompt prefix if present before scoring.
+  \item \textbf{Commented pip line ran as a shell command.} \texttt{jupytext} turned the comment \texttt{\# !pip install ...} into a real \texttt{!pip} magic, so packages were installed twice. \emph{Fix:} reworded the comment so it is not treated as a magic.
+  \item \textbf{Corrected/introduced counts attached to the wrong row.} The first version wrote the error-change counts into the last row of the WER table, which made the CSV misleading. \emph{Fix:} write them to a separate file (\texttt{codeswitch\_error\_\allowbreak changes.csv}).
+  \item \textbf{Kaggle run crashed at the internals plot (first full run).} \texttt{RuntimeError: Inference tensors cannot be saved for backward}. The token ids came from \texttt{generate()} inside \texttt{torch.inference\_mode()}, but the second forward pass (to read cross-attention) ran with autograd on. \emph{Fix:} decorate the whole function with \texttt{@torch.inference\_mode()}.
+  \item \textbf{Fine-tuning took 23 minutes instead of $\sim$8.} Kaggle's ``T4 x2'' made the \texttt{Trainer} wrap the 39M-parameter model in \texttt{DataParallel}. For such a small model the scatter/gather overhead outweighs the gain. \emph{Fix:} \texttt{CUDA\_VISIBLE\_DEVICES=0}.
+\end{enumerate}
+
+\section{AI-Use Disclosure}
+As the course policy requires, we disclose that we used an AI assistant (Anthropic's Claude) in this project. It wrote the notebook code, the plotting and table-generation scripts and the first draft of this report from the project brief. It also launched the Kaggle runs in our account.
+The code-switched dataset was recorded (with consent) and transcribed by us.
+All tables are generated from \texttt{results/*.csv} by \texttt{report/make\_tables.py}, so every reported number can be traced to a result file. We reviewed the code and the report and can explain every component in the viva.
+All tables are generated from \texttt{results/*.csv} by \texttt{report/make\_tables.py}.
+
+\section{Reproducibility and Demo}
+Notebook: \texttt{notebooks/whisper\_p22.ipynb}. It runs top to bottom on a free Kaggle or Colab T4 in about 30 minutes. \texttt{RUN\_FLEURS}/\texttt{RUN\_FINETUNE} switches let it reuse saved results. Seed 42; library versions are pinned in \texttt{requirements.txt}.
+Metric tables are in \texttt{results/}. Figures are redrawn from them by \texttt{scripts/make\_figures.py}, and report tables by \texttt{report/make\_tables.py}.
+The full per-utterance FLEURS transcripts stay in the Kaggle run output. Transcripts of the code-switched set are not published, because that set is private.
+The notebook's last section is a Gradio demo: microphone or upload input, model and language choice, an optional prompt, and the transcript with a log-Mel and cross-attention view of the model's internals.

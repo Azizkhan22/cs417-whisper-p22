@@ -1,0 +1,60 @@
+\section{Additional Work: Code-Switched Urdu--English and Vocabulary Prompts}
+\label{sec:cs}
+
+\paragraph{Set-up.} We used the held-out test set of our final-year project: \CSsize{} consented recordings from six speakers. References are in Roman Urdu with English words in normal spelling, and each clip is labelled with a category (pure Urdu, pure English, light or heavy code-switching, agent commands with names, numbers, trap sentences, free speech).
+The paper does not study code-switching, but its decoder has a \emph{previous-text} slot (\texttt{<|startofprev|>}) meant for conditioning on earlier context. We use that slot for a short vocabulary prompt.
+To avoid leakage we built the vocabulary only from speakers s01--s03: the \CSnTerms{} most frequent entity and English words, such as \emph{file, meeting, folder, whatsapp, terminal, chrome}. We evaluated on the \CSeval{} clips of speakers s04--s06 with Whisper-\textit{small}, decoding with \texttt{language=en} so that the output is in Latin script.
+We compare three settings:
+(1) \textbf{no prompt};
+(2) a \textbf{keyword list}, the vocabulary comma-separated (\CStokList{} tokens);
+(3) a \textbf{Roman-Urdu sentence} prompt with the same words placed in short template sentences such as \emph{``Phir folder mein whatsapp open kar do.''} (\CStokSent{} tokens).
+Target-term accuracy counts how many vocabulary-word occurrences in the references appear in the output; entity recall counts exact matches of the labelled names.
+
+\begin{table}[h]
+\centering
+\caption{Code-switched test set (\CSeval{} clips, unseen speakers), Whisper-\textit{small}.}
+\label{tab:cs}
+\input{generated/codeswitch_table.tex}
+\end{table}
+
+\paragraph{Without a prompt Whisper translates instead of transcribing.} With the language token set to English, Whisper outputs fluent \emph{English translations} of Urdu speech. For example, \emph{``ye kaam kal tak khatam hona chahiye''} comes out as \emph{``This work should be done by tomorrow.''}
+That is why the baseline WER is so high (\CSCleanNoneWER\%) while pure-English clips are nearly perfect (\CScatBNone\%) and pure-Urdu clips exceed 100\% (\CScatANone\%).
+This is a direct consequence of the paper's multitask design: the model has learnt that English output for non-English audio means translation.
+
+\paragraph{A keyword list does not help.} The comma-separated list leaves WER about the same (\CSCleanListWER\% clean) and \emph{lowers} entity recall (\CSCleanNoneEnt\% $\rightarrow$ \CSCleanListEnt\%).
+The decoder copies the \emph{format} of the prompt: it often answers with a short comma-separated list of keywords (\emph{``printer, page, not removed''}).
+On free speech this turns into repetition loops (\CScatFsList\% WER).
+In a preliminary run with a longer 40-word list, even pure-English clips degraded because the model repeated one list word until the token limit.
+
+\paragraph{A sentence prompt helps a lot.} Putting the same words inside Roman-Urdu sentences cuts WER from \CSCleanNoneWER\% to \textbf{\CSCleanSentWER\%} (CER \CSCleanNoneCER\% $\rightarrow$ \CSCleanSentCER\%). Target-term accuracy rises from \CSCleanNoneTerm\% to \CSCleanSentTerm\%.
+The gain holds at 10\,dB (\CSTenNoneWER\% $\rightarrow$ \CSTenSentWER\%).
+It is largest exactly where translation hurt most: pure Urdu (\CScatANone\% $\rightarrow$ \CScatASent\%) and heavy code-switching (\CScatDNone\% $\rightarrow$ \CScatDSent\%). Pure English is unchanged (Table~\ref{tab:cscat}).
+The prompt therefore works mainly by telling the model \emph{what kind of transcript} to write: Roman Urdu, not an English translation. The vocabulary is a secondary effect.
+This matches how Whisper was trained, with the previous segment of the same transcript in that slot.
+
+\begin{table}[h]
+\centering
+\caption{WER (\%) by category on clean audio. Best per row in bold.}
+\label{tab:cscat}
+\input{generated/codeswitch_category.tex}
+\end{table}
+
+\paragraph{Corrected vs introduced errors.} Counting word-level edit operations per utterance against the no-prompt output, the sentence prompt removes \CSCleanSentCorrected{} errors but introduces \CSCleanSentIntroduced{} new ones (keyword list: \CSCleanListCorrected{} vs \CSCleanListIntroduced).
+The introduced errors are telling:
+\begin{itemize}
+  \item \textbf{Prompt words leak in.} \emph{``calculator kholo kuch hisab karna''} becomes \emph{``Kal pull editor ko lo\ldots''}; \emph{Kal} is a word from our template sentences.
+  \item \textbf{Truncation.} \emph{``turn the volume down i am on a call''} is cut to \emph{``Turn the volume down.''}
+  \item \textbf{File names suffer.} Spoken file names (\emph{``invoice underscore march dot xls''}, \emph{``main dot py''}) are mangled in every setting. On clean audio entity recall does not improve (\CSCleanNoneEnt\% $\rightarrow$ \CSCleanSentEnt\%); under noise the sentence prompt does help (\CSTenNoneEnt\% $\rightarrow$ \CSTenSentEnt\%).
+\end{itemize}
+Typical corrections: \emph{``printer se page nahi nikal raha''} was translated as \emph{``I am not taking out the page from the printer''} without a prompt, and transcribed as \emph{``Printer se page nahi nikal rahe''} with the sentence prompt.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{codeswitch_prompt.png}
+\vspace{-6mm}
+\caption{Code-switched set: WER and target-term accuracy per prompt setting, and WER per category (clean).}
+\label{fig:cs}
+\end{figure}
+
+\paragraph{Takeaway for our FYP.} For a voice agent, a cheap prompt holding a few Roman-Urdu sentences with the agent's own vocabulary is worth more than a keyword list.
+It does not fix entities (file names, app names), which still need fine-tuning or a dedicated biasing method.
