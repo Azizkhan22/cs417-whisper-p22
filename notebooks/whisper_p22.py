@@ -1,0 +1,128 @@
+# ---
+# jupyter:
+#   kernelspec:
+#     display_name: Python 3
+#     language: python
+#     name: python3
+# ---
+
+# %% [markdown]
+# # P22 — Whisper: Robust Speech Recognition via Large-Scale Weak Supervision
+# **CS417 Semester Project — Group 14** (Aziz Ullah, Bismillah) · Instructor: Dr. Zirak Khan
+#
+# Paper: Radford et al., *Robust Speech Recognition via Large-Scale Weak Supervision*, ICML 2023.
+#
+# **What this notebook does (runs top to bottom on a free T4 GPU — Kaggle or Colab):**
+# 1. **Reproduction** — transcribe 100 English (`en_us`) and 100 Urdu (`ur_pk`) FLEURS test clips with Whisper *tiny*, *base* and *small*; measure WER (and CER).
+# 2. **Robustness** — repeat at three additive-noise levels (SNR 20, 10, 0 dB).
+# 3. **Fine-tuning** — briefly fine-tune Whisper-tiny on FLEURS Urdu train and re-measure WER on the same 100 Urdu clips.
+# 4. **Additional work** — on our own consented Urdu–English code-switched set, compare Whisper with vs without a short vocabulary prompt: WER, target-term accuracy, corrected vs introduced errors.
+# 5. **Error analysis + Gradio demo** with a view of the model's internals (log-Mel input and decoder cross-attention).
+#
+# All results (CSV/JSON/PNG) are written to `results/` so they can be committed and used in the report.
+
+# %% [markdown]
+# ## 0. Setup
+
+# %%
+# !pip -q install "datasets>=2.19,<4.0" "transformers>=4.44,<4.47" "accelerate>=0.33" jiwer==3.0.4 evaluate soundfile librosa gradio
+import importlib, subprocess, sys
+def _pip(*pkgs):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=False)
+_pip("datasets>=2.19,<4.0", "transformers>=4.44,<4.47", "accelerate>=0.33", "jiwer==3.0.4", "soundfile", "librosa", "gradio>=4.40")
+
+# %%
+import os, json, time, random, re, math, gc, unicodedata
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import torch
+import matplotlib.pyplot as plt
+import jiwer
+from datasets import load_dataset, Audio
+from transformers import WhisperProcessor, WhisperForConditionalGeneration
+from transformers.models.whisper.english_normalizer import BasicTextNormalizer, EnglishTextNormalizer
+
+SEED = 42
+random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DTYPE = torch.float16 if DEVICE == "cuda" else torch.float32
+print("device:", DEVICE, torch.cuda.get_device_name(0) if DEVICE == "cuda" else "")
+
+# Where outputs go. On Kaggle /kaggle/working is persisted with the notebook version.
+ON_KAGGLE = Path("/kaggle/working").exists()
+ON_COLAB = "google.colab" in sys.modules
+OUT = Path("/kaggle/working/results") if ON_KAGGLE else Path("results")
+OUT.mkdir(parents=True, exist_ok=True)
+(OUT / "figures").mkdir(exist_ok=True)
+
+N_PER_LANG = 100          # clips per language (brief: 100 English + 100 Urdu)
+MODELS = ["tiny", "base", "small"]
+SNRS_DB = [20, 10, 0]     # three noise levels; "clean" is evaluated separately
+BATCH = 16
+SR = 16_000
+
+# %% [markdown]
+# ### Hugging Face token (only needed for our private code-switched dataset)
+# Add a secret named **`HF_TOKEN`** (Kaggle: *Add-ons → Secrets*; Colab: the key icon). Never paste a token into a cell.
+# Set `CS_DATASET` to the private dataset id.
+
+# %%
+CS_DATASET = os.environ.get("CS_DATASET", "")   # e.g. "username/dataset-name" — filled in below
+HF_TOKEN = None
+try:
+    if ON_KAGGLE:
+        from kaggle_secrets import UserSecretsClient
+        HF_TOKEN = UserSecretsClient().get_secret("HF_TOKEN")
+    elif ON_COLAB:
+        from google.colab import userdata
+        HF_TOKEN = userdata.get("HF_TOKEN")
+except Exception as e:
+    print("No HF_TOKEN secret found:", type(e).__name__)
+HF_TOKEN = HF_TOKEN or os.environ.get("HF_TOKEN")
+print("HF token available:", bool(HF_TOKEN))
+
+# %% [markdown]
+# ## 1. Data — FLEURS English and Urdu test clips
+# FLEURS (Conneau et al., 2022) has ~12 h of read speech per language, same sentences across languages. We take a fixed random sample of 100 test clips per language (seed 42) so every model sees identical audio.
+
+# %%
+def load_fleurs(cfg, split, n=None, seed=SEED):
+    ds = load_dataset("google/fleurs", cfg, split=split, trust_remote_code=True)
+    ds = ds.cast_column("audio", Audio(sampling_rate=SR))
+    if n is not None and n < len(ds):
+        ds = ds.shuffle(seed=seed).select(range(n))
+    return ds
+
+fleurs = {
+    "english": load_fleurs("en_us", "test", N_PER_LANG),
+    "urdu":    load_fleurs("ur_pk", "test", N_PER_LANG),
+}
+for lang, ds in fleurs.items():
+    durs = [len(x["array"]) / SR for x in ds["audio"]]
+    print(f"{lang}: {len(ds)} clips, {sum(durs)/60:.1f} min total, mean {np.mean(durs):.1f}s")
+print(fleurs["english"][0]["transcription"])
+print(fleurs["urdu"][0]["transcription"])
+
+# %% [markdown]
+# ### Text normalisation
+# WER is very sensitive to punctuation/casing. Following the paper (Appendix C), English uses Whisper's `EnglishTextNormalizer`; Urdu uses the `BasicTextNormalizer` (lower-casing, removing punctuation/diacritic marks, collapsing whitespace). We additionally map Arabic-script variants (ي→ی, ك→ک, ہ/ۀ variants) so that spelling-variant differences are not counted as errors.
+
+# %%
+en_norm = EnglishTextNormalizer({})
+basic_norm = BasicTextNormalizer()
+URDU_MAP = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ە": "ہ", "ۀ": "ہ", "ة": "ہ", "۔": " ", "،": " ", "؟": " "})
+
+def normalize(text, lang):
+    text = text or ""
+    if lang == "english":
+        return en_norm(text)
+    text = unicodedata.normalize("NFKC", text).translate(URDU_MAP)
+    return basic_norm(text)
+
+def wer_cer(refs, hyps, lang):
+    r = [normalize(x, lang) for x in refs]
+    h = [normalize(x, lang) for x in hyps]
+    keep = [i for i, x in enumerate(r) if x.strip()]
+    r = [r[i] for i in keep]; h = [h[i] for i in keep]
+    return 100 * jiwer.wer(r, h), 100 * jiwer.cer(r, h)
