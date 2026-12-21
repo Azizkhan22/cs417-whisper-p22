@@ -328,7 +328,7 @@ plt.tight_layout(); plt.savefig(OUT / "figures/finetune.png", dpi=200); plt.show
 # ## 5. Additional work — code-switched Urdu–English with a vocabulary prompt
 # **Data:** our private, consented test set `Azizkhan22/roman-urdu-cs-testset` (427 read/free-speech clips from 6 speakers, references checked by hand). References are in **Roman Urdu** with English words in normal spelling; `text_tagged` marks the English words in `[brackets]`, and `entities` lists names that must come out exactly (apps, files, people).
 #
-# **Set-up:** Whisper-small, decoding forced to `language="en"` so the output is in Latin script like the references (with `language="ur"` Whisper writes Urdu script, which cannot be scored against Roman-Urdu text). We compare **no prompt** vs a **short vocabulary prompt** passed through `prompt_ids` (the `<|startofprev|>` previous-text slot, paper §3.8).
+# **Set-up:** Whisper-small, decoding forced to `language="en"` so the output is in Latin script like the references (with `language="ur"` Whisper writes Urdu script, which cannot be scored against Roman-Urdu text). We compare **no prompt** with two short prompts passed through `prompt_ids` (the `<|startofprev|>` previous-text slot, paper §3.8): a **keyword list** (the vocabulary, comma-separated) and a **Roman-Urdu sentence** that contains the same vocabulary. The second matches how Whisper was trained to use this slot (the previous segment of the *same* transcript), so it can also signal the expected script and style.
 #
 # **No leakage:** the vocabulary is built only from speakers s01–s03 (their entities and bracketed English words); evaluation uses speakers s04–s06. Scripts are shared across speakers, so this mimics an agent that knows its own app/contact names in advance.
 #
@@ -355,7 +355,7 @@ STOP = set("the a an of to and in is it for on be as at by or i you we he she th
 def norm_cs(t):
     return basic_norm(t or "")
 
-def build_vocab(rows, k=40):
+def build_vocab(rows, k=24):
     cnt = Counter()
     for r in rows:
         for e in (r["entities"] or "").split(";"):
@@ -398,10 +398,21 @@ if cs_ok:
     build_rows = [r for r in cs.remove_columns("audio") if r["speaker"] in build_spk]
     eval_idx = [i for i, s_ in enumerate(cs["speaker"]) if s_ in eval_spk]
     vocab = MANUAL_TERMS or build_vocab(build_rows)
-    prompt = ", ".join(vocab)
     _proc, _ = get_model(CS_MODEL)
+    # (a) keyword list; (b) the same words inside Roman-Urdu carrier sentences (a fixed template, filled in order)
+    list_prompt = ", ".join(vocab)
+    tmpl = ["Yaar aaj {} aur {} check karna hai.", "Phir {} mein {} open kar do.", "Mujhe {} aur {} ki zaroorat hai.",
+            "Kal {} pe {} wala kaam karna hai.", "Zara {} aur {} bhi dekh lena."]
+    parts, k = [], 0
+    while k + 1 < len(vocab):
+        parts.append(tmpl[len(parts) % len(tmpl)].format(vocab[k], vocab[k + 1])); k += 2
+    while len(_proc.get_prompt_ids(" ".join(parts))) > 200:   # Whisper allows at most 224 prompt tokens
+        parts.pop()
+    sentence_prompt = " ".join(parts)
+    prompts = {"no prompt": None, "keyword list": list_prompt, "Roman-Urdu sentence": sentence_prompt}
     print(f"build speakers {build_spk}, eval speakers {eval_spk}, eval clips {len(eval_idx)}")
-    print("prompt tokens:", len(_proc.get_prompt_ids(prompt)), "\nprompt:", prompt)
+    for name, pr in prompts.items():
+        if pr: print(f"{name}: {len(_proc.get_prompt_ids(pr))} tokens\n  {pr}")
     vocab_set = set(vocab)
     ev = cs.select(eval_idx)
     ev_audio = [np.asarray(a["array"], dtype=np.float32) for a in ev["audio"]]
@@ -410,29 +421,30 @@ if cs_ok:
     cs_rows, cs_change, cs_detail = [], [], []
     for cond, snr in [("clean", None), ("snr10", 10)]:
         clips = ev_audio if snr is None else [add_noise(x, snr, SEED + i) for i, x in enumerate(ev_audio)]
-        h0 = transcribe(CS_MODEL, clips, "roman")
-        h1 = transcribe(CS_MODEL, clips, "roman", prompt=prompt)
-        for name, hyps in [("no prompt", h0), ("vocab prompt", h1)]:
-            cs_rows.append(dict(condition=cond, setting=name, **score_cs(ev_ref, hyps, ev_ent, vocab_set)))
-        corrected = introduced = 0
-        for i, (r, a_, b_) in enumerate(zip(ev_ref, h0, h1)):
-            e0, e1 = edit_ops(r, a_), edit_ops(r, b_)
-            corrected += len(e0 - e1); introduced += len(e1 - e0)
-            cs_detail.append(dict(condition=cond, category=ev_cat[i], ref=r, no_prompt=a_, with_prompt=b_,
-                                  corrected=len(e0 - e1), introduced=len(e1 - e0)))
-        cs_change.append(dict(condition=cond, corrected_errors=corrected, introduced_errors=introduced))
+        hyps = {name: transcribe(CS_MODEL, clips, "roman", prompt=pr) for name, pr in prompts.items()}
+        for name, h in hyps.items():
+            cs_rows.append(dict(condition=cond, setting=name, **score_cs(ev_ref, h, ev_ent, vocab_set)))
+        for name in ["keyword list", "Roman-Urdu sentence"]:
+            corrected = introduced = 0
+            for r, a_, b_ in zip(ev_ref, hyps["no prompt"], hyps[name]):
+                e0, e1 = edit_ops(r, a_), edit_ops(r, b_)
+                corrected += len(e0 - e1); introduced += len(e1 - e0)
+            cs_change.append(dict(condition=cond, setting=name, corrected_errors=corrected, introduced_errors=introduced))
+        for i, r in enumerate(ev_ref):
+            cs_detail.append(dict(condition=cond, category=ev_cat[i], ref=r, **{n: hyps[n][i] for n in prompts}))
     cs_res = pd.DataFrame(cs_rows); cs_res.to_csv(OUT / "codeswitch_prompt.csv", index=False)
     pd.DataFrame(cs_change).to_csv(OUT / "codeswitch_error_changes.csv", index=False)
     cs_det = pd.DataFrame(cs_detail); cs_det.to_csv(OUT / "codeswitch_examples.csv", index=False)
     # per-category WER (clean)
     cat_rows = []
     for cat, g in cs_det[cs_det.condition == "clean"].groupby("category"):
-        for col, name in [("no_prompt", "no prompt"), ("with_prompt", "vocab prompt")]:
-            r_ = [norm_cs(x) for x in g.ref]; h_ = [norm_cs(x) or "<empty>" for x in g[col]]
+        for name in prompts:
+            r_ = [norm_cs(x) for x in g.ref]; h_ = [norm_cs(x) or "<empty>" for x in g[name]]
             cat_rows.append(dict(category=cat, setting=name, n=len(g), wer=100 * jiwer.wer(r_, h_)))
     cs_cat = pd.DataFrame(cat_rows); cs_cat.to_csv(OUT / "codeswitch_by_category.csv", index=False)
     json.dump({"dataset": CS_DATASET, "dataset_size": len(cs), "eval_utts": len(eval_idx), "build_speakers": build_spk,
-               "eval_speakers": eval_spk, "terms": vocab, "prompt_tokens": len(_proc.get_prompt_ids(prompt)), "model": CS_MODEL},
+               "eval_speakers": eval_spk, "terms": vocab, "list_prompt": list_prompt, "sentence_prompt": sentence_prompt,
+               "prompt_tokens": {n: len(_proc.get_prompt_ids(p_)) for n, p_ in prompts.items() if p_}, "model": CS_MODEL},
               open(OUT / "codeswitch_meta.json", "w"), ensure_ascii=False, indent=1)
     display(cs_res.round(1)); display(pd.DataFrame(cs_change))
 
@@ -448,13 +460,19 @@ if cs_ok:
 
 # %%
 if cs_ok:
-    d = cs_det[cs_det.condition == "clean"]
-    print("=== prompt CORRECTED errors (examples) ===")
-    for _, r in d.sort_values("corrected", ascending=False).head(3).iterrows():
-        print(f"[{r.category}] REF : {r.ref}\n     NO  : {r.no_prompt}\n     WITH: {r.with_prompt}\n")
-    print("=== prompt INTRODUCED errors (examples) ===")
-    for _, r in d.sort_values("introduced", ascending=False).head(3).iterrows():
-        print(f"[{r.category}] REF : {r.ref}\n     NO  : {r.no_prompt}\n     WITH: {r.with_prompt}\n")
+    d = cs_det[cs_det.condition == "clean"].copy()
+    def utt_wer(r, h):
+        r = norm_cs(r); return 100 * jiwer.wer(r, norm_cs(h) or "<empty>") if r.strip() else 0
+    for n in prompts: d[n + " wer"] = [utt_wer(r, h) for r, h in zip(d.ref, d[n])]
+    d["gain"] = d["no prompt wer"] - d["Roman-Urdu sentence wer"]
+    print("=== largest improvements from the sentence prompt ===")
+    for _, r in d.sort_values("gain", ascending=False).head(3).iterrows():
+        print(f"[{r.category}] REF : {r.ref}\n     NONE: {r['no prompt']}\n     LIST: {r['keyword list']}\n     SENT: {r['Roman-Urdu sentence']}\n")
+    print("=== largest regressions from the sentence prompt ===")
+    for _, r in d.sort_values("gain").head(3).iterrows():
+        print(f"[{r.category}] REF : {r.ref}\n     NONE: {r['no prompt']}\n     LIST: {r['keyword list']}\n     SENT: {r['Roman-Urdu sentence']}\n")
+    d.sort_values("gain", ascending=False).head(10).to_csv(OUT / "codeswitch_best_examples.csv", index=False)
+    d.sort_values("gain").head(10).to_csv(OUT / "codeswitch_worst_examples.csv", index=False)
 
 # %% [markdown]
 # ## 6. Error analysis (FLEURS)
