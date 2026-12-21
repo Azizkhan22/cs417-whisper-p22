@@ -15,18 +15,46 @@
 
 ## Run it
 Open `notebooks/whisper_p22.ipynb` on Kaggle or Colab with a **T4 GPU** and *Run all* (~35–45 min).
-For the code-switched section add a secret `HF_TOKEN` (read-only) and set `CS_DATASET`.
+The code-switched section needs a read-only `HF_TOKEN` secret with access to the private test set.
 Everything is written to `results/` (CSV, JSON, figures).
 
 ```
 notebooks/whisper_p22.ipynb   main notebook (runs top to bottom)
 notebooks/whisper_p22.py      same notebook as a plain script (jupytext), easier to diff
-results/                      metrics, transcripts and figures from our run
-report/                       LaTeX report (main.tex) and compiled PDF
+results/                      metrics and figures from our Kaggle runs
+scripts/make_figures.py       redraws the figures from results/*.csv
+report/                       LaTeX report (main.tex, sections/) and compiled report.pdf
 ```
 
-## Results
-See `results/` and `report/report.pdf`.
+## Results (WER %, lower is better)
+
+**FLEURS, 100 clips per language** (`results/wer_by_model_lang_noise.csv`)
+
+| | tiny | base | small |
+|---|---|---|---|
+| English clean | 14.0 | 8.9 | 5.9 |
+| English 0 dB | 163.7 | 90.9 | 52.4 |
+| Urdu clean | 75.7 | 53.5 | 42.8 |
+| Urdu 0 dB | 195.0 | 121.2 | 73.0 |
+
+**Fine-tuning Whisper-tiny on FLEURS Urdu (600 steps, 11 min on a T4):** clean 75.7 → 51.3, 10 dB 95.8 → 65.6.
+
+**Code-switched Roman-Urdu/English set (227 clips, unseen speakers, Whisper-small):**
+
+| Prompt | WER | Target-term acc. |
+|---|---|---|
+| none (Whisper translates Urdu into English) | 75.8 | 83.6 |
+| keyword list | 81.6 | 82.1 |
+| same words in Roman-Urdu sentences | **31.2** | **94.8** |
+
+Full discussion: `report/report.pdf`. Figures: `results/figures/`.
+
+## Rebuild figures, tables and report
+```
+python scripts/make_figures.py
+python report/make_tables.py
+cd report && latexmk -xelatex main.tex
+```
 
 ## References
 - A. Radford et al. Robust Speech Recognition via Large-Scale Weak Supervision. ICML 2023.
