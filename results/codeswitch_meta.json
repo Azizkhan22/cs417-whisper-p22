@@ -1,0 +1,48 @@
+{
+ "dataset": "Azizkhan22/roman-urdu-cs-testset",
+ "dataset_size": 427,
+ "eval_utts": 227,
+ "build_speakers": [
+  "s01",
+  "s02",
+  "s03"
+ ],
+ "eval_speakers": [
+  "s04",
+  "s05",
+  "s06"
+ ],
+ "terms": [
+  "file",
+  "meeting",
+  "folder",
+  "whatsapp",
+  "code",
+  "open",
+  "report",
+  "terminal",
+  "check",
+  "laptop",
+  "firefox",
+  "pdf",
+  "spotify",
+  "telegram",
+  "chrome",
+  "git",
+  "downloads",
+  "update",
+  "call",
+  "will",
+  "its",
+  "final",
+  "dot",
+  "download"
+ ],
+ "list_prompt": "file, meeting, folder, whatsapp, code, open, report, terminal, check, laptop, firefox, pdf, spotify, telegram, chrome, git, downloads, update, call, will, its, final, dot, download",
+ "sentence_prompt": "Yaar aaj file aur meeting check karna hai. Phir folder mein whatsapp open kar do. Mujhe code aur open ki zaroorat hai. Kal report pe terminal wala kaam karna hai. Zara check aur laptop bhi dekh lena. Yaar aaj firefox aur pdf check karna hai. Phir spotify mein telegram open kar do. Mujhe chrome aur git ki zaroorat hai. Kal downloads pe update wala kaam karna hai. Zara call aur will bhi dekh lena. Yaar aaj its aur final check karna hai. Phir dot mein download open kar do.",
+ "prompt_tokens": {
+  "keyword list": 53,
+  "Roman-Urdu sentence": 143
+ },
+ "model": "small"
+}

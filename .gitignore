@@ -13,3 +13,11 @@ report/*.blg
 report/*.synctex.gz
 report/*.fls
 report/*.fdb_latexmk
+
+# per-utterance outputs from the private code-switched test set are not published
+results/codeswitch_examples.csv
+results/codeswitch_best_examples.csv
+results/codeswitch_worst_examples.csv
+report/main.pdf
+report/*.xdv
+report/*.bbl

@@ -1,0 +1,5 @@
+condition,setting,corrected_errors,introduced_errors
+clean,keyword list,373,326
+clean,Roman-Urdu sentence,569,394
+snr10,keyword list,424,360
+snr10,Roman-Urdu sentence,546,433
