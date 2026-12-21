@@ -1,4 +1,4 @@
-\section{Reproduction Set-up}
+\section{Set-up (notebook \S0--2)}
 \label{sec:setup}
 
 \paragraph{Data.} FLEURS~\cite{conneau2022fleurs} is a read-speech benchmark in 102 languages built from the same set of English Wikipedia sentences, so English and Urdu contain comparable content.
@@ -16,7 +16,3 @@ Without that mapping, the same word written with Arabic \emph{yeh} is counted as
 
 \paragraph{Noise.} Additive white Gaussian noise at SNR $\in\{20, 10, 0\}$\,dB, with noise power $P_n = P_s/10^{\text{SNR}/10}$.
 The random seed is fixed per clip, so each model hears identical noisy audio.
-
-\paragraph{Fine-tuning.} Following the Hugging Face Whisper fine-tuning tutorial~\cite{gandhi2022finetune}, scaled down for a free GPU.
-We train Whisper-tiny on the FLEURS \texttt{ur\_pk} \emph{train} split with the decoder prefix fixed to Urdu/transcribe, AdamW, learning rate $10^{-5}$, 50 warm-up steps, batch 16 and fp16, for \FTsteps{} steps.
-The 100 evaluation clips come from the \emph{test} split and are never seen in training.

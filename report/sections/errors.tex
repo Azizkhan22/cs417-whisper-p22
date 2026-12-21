@@ -1,4 +1,4 @@
-\section{Error Analysis}
+\section{Error Analysis (notebook \S6--7)}
 \label{sec:errors}
 
 \begin{table}[h]
@@ -19,5 +19,4 @@ in the other, a year is expanded into an endless string of the digit 9.
 This is the repetition-loop failure the paper lists among its limitations. Here it happens even on short clips, because we use plain greedy decoding without the paper's temperature fallback and compression-ratio check.
 A single such utterance can add more than 100 errors, so a few loops strongly inflate the averages. This also explains why \textit{tiny} has so many Urdu insertions (\ErrUrduTinyIns\%) and why WER passes 100\% at 0\,dB.
 
-\paragraph{Noise.} At low SNR the smaller models do not just miss words; they produce fluent text that is not in the audio. This is the same insertion behaviour, triggered by noise.
-Larger models resist it better (Fig.~\ref{fig:noise}). This supports the paper's claim that robustness comes mainly from scale and data diversity, not from any noise-specific mechanism.
+\paragraph{Model internals and demo.} Notebook \S7 plots the log-Mel input next to the decoder's cross-attention, averaged over the last two layers, which shows which audio frames each output token attends to. The Gradio demo (notebook \S9) shows the same view for any recorded or uploaded clip, together with the transcript, model and language choice, and an optional prompt.

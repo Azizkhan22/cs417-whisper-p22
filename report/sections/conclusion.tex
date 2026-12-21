@@ -1,4 +1,4 @@
-\section{Limitations, Contributions and What We Learned}
+\section{Limitations, Contributions and AI Use}
 \label{sec:conclusion}
 
 \paragraph{Limitations.} 100 clips per language give confidence intervals of a few WER points, so small differences (e.g.\ Urdu \textit{small} clean vs 20\,dB) are not significant.
@@ -12,5 +12,6 @@ For the code-switched study (Sec.~\ref{sec:cs}), the speakers read shared script
 (iii) The worst errors are decoding failures (loops), not acoustic confusions. Cheap decoding safeguards would remove a large share of the Urdu WER.
 (iv) A few minutes of fine-tuning give large gains for a low-resource language.
 
-\paragraph{Contributions.} Aziz Ullah and Bismillah planned the experiments together and are both responsible for every part of this report.
-The code-switched test set was recorded and transcribed for our final-year project.
+\paragraph{Contributions.} Aziz Ullah and Bismillah planned the experiments together and are both responsible for every part of this report. The code-switched test set was recorded and transcribed for our final-year project.
+
+\paragraph{AI use.} We used an AI assistant (Claude) to help write the notebook code and draft this report; WER and CER were computed with the \texttt{jiwer} library.
