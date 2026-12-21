@@ -16,7 +16,7 @@
 # 1. **Reproduction** — transcribe 100 English (`en_us`) and 100 Urdu (`ur_pk`) FLEURS test clips with Whisper *tiny*, *base* and *small*; measure WER (and CER).
 # 2. **Robustness** — repeat at three additive-noise levels (SNR 20, 10, 0 dB).
 # 3. **Fine-tuning** — briefly fine-tune Whisper-tiny on FLEURS Urdu train and re-measure WER on the same 100 Urdu clips.
-# 4. **Additional work** — on our own consented Urdu–English code-switched set, compare Whisper with vs without a short vocabulary prompt: WER, target-term accuracy, corrected vs introduced errors.
+# 4. **Additional work** — on our own consented Urdu–English code-switched set, compare Whisper with no prompt, a keyword-list prompt and a Roman-Urdu sentence prompt: WER, target-term accuracy, entity recall, corrected vs introduced errors.
 # 5. **Error analysis + Gradio demo** with a view of the model's internals (log-Mel input and decoder cross-attention).
 #
 # All results (CSV/JSON/PNG) are written to `results/` so they can be committed and used in the report.
@@ -328,7 +328,7 @@ plt.tight_layout(); plt.savefig(OUT / "figures/finetune.png", dpi=200); plt.show
 # ## 5. Additional work — code-switched Urdu–English with a vocabulary prompt
 # **Data:** our private, consented test set `Azizkhan22/roman-urdu-cs-testset` (427 read/free-speech clips from 6 speakers, references checked by hand). References are in **Roman Urdu** with English words in normal spelling; `text_tagged` marks the English words in `[brackets]`, and `entities` lists names that must come out exactly (apps, files, people).
 #
-# **Set-up:** Whisper-small, decoding forced to `language="en"` so the output is in Latin script like the references (with `language="ur"` Whisper writes Urdu script, which cannot be scored against Roman-Urdu text). We compare **no prompt** with two short prompts passed through `prompt_ids` (the `<|startofprev|>` previous-text slot, paper §3.8): a **keyword list** (the vocabulary, comma-separated) and a **Roman-Urdu sentence** that contains the same vocabulary. The second matches how Whisper was trained to use this slot (the previous segment of the *same* transcript), so it can also signal the expected script and style.
+# **Set-up:** Whisper-small, decoding forced to `language="en"` so the output is in Latin script like the references (with `language="ur"` Whisper writes Urdu script, which cannot be scored against Roman-Urdu text). We compare **no prompt** with two short prompts passed through `prompt_ids` (the `<|startofprev|>` previous-text slot): a **keyword list** (the vocabulary, comma-separated) and a **Roman-Urdu sentence** that contains the same vocabulary. The second matches how Whisper was trained to use this slot (the previous segment of the *same* transcript), so it can also signal the expected script and style.
 #
 # **No leakage:** the vocabulary is built only from speakers s01–s03 (their entities and bracketed English words); evaluation uses speakers s04–s06. Scripts are shared across speakers, so this mimics an agent that knows its own app/contact names in advance.
 #
@@ -476,7 +476,7 @@ if cs_ok:
 
 # %% [markdown]
 # ## 6. Error analysis (FLEURS)
-# Which error types dominate? We break WER into substitutions / deletions / insertions per model and language (clean), and list the worst Urdu utterances for whisper-small — useful for spotting hallucination/repetition loops (a known Whisper failure mode, paper §6).
+# Which error types dominate? We break WER into substitutions / deletions / insertions per model and language (clean), and list the worst Urdu utterances for whisper-small — useful for spotting hallucination/repetition loops (a failure mode listed in the paper's limitations).
 
 # %%
 if RUN_FLEURS:
