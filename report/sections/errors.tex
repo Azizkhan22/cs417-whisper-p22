@@ -1,0 +1,23 @@
+\section{Error Analysis}
+\label{sec:errors}
+
+\begin{table}[h]
+\centering
+\caption{Error types on clean audio, as \% of reference words (substitutions + deletions + insertions = WER).}
+\label{tab:errtypes}
+\input{generated/error_types.tex}
+\end{table}
+
+\paragraph{Substitutions dominate.} In both languages most errors are substitutions (Table~\ref{tab:errtypes}).
+For Urdu \textit{small}, \ErrUrduSmallSub\% of words are substituted, against \ErrUrduSmallDele\% deleted and \ErrUrduSmallIns\% inserted.
+Reading the worst Urdu utterances shows what those substitutions are. Many are phonetically correct spellings of the wrong form: a borrowed English word written as separate syllables, or \emph{h}/\emph{s}/\emph{z} letters that sound alike in Urdu.
+Others are run-together or split words (\emph{pur zor} vs \emph{purzor}). These count as two or three word errors even though a reader would understand them, which explains why Urdu CER is far lower than WER.
+
+\paragraph{Hallucination loops.} The two worst Urdu utterances for \textit{small} are not recognition errors at all but \emph{decoding failures}:
+in one, after correctly transcribing most of the sentence, the decoder repeats one short word (\emph{bhi}) dozens of times until it reaches the token limit;
+in the other, a year is expanded into an endless string of the digit 9.
+This is the repetition-loop failure the paper lists among its limitations. Here it happens even on short clips, because we use plain greedy decoding without the paper's temperature fallback and compression-ratio check.
+A single such utterance can add more than 100 errors, so a few loops strongly inflate the averages. This also explains why \textit{tiny} has so many Urdu insertions (\ErrUrduTinyIns\%) and why WER passes 100\% at 0\,dB.
+
+\paragraph{Noise.} At low SNR the smaller models do not just miss words; they produce fluent text that is not in the audio. This is the same insertion behaviour, triggered by noise.
+Larger models resist it better (Fig.~\ref{fig:noise}). This supports the paper's claim that robustness comes mainly from scale and data diversity, not from any noise-specific mechanism.

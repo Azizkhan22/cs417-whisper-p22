@@ -1,0 +1,38 @@
+\section{Reproduction: Model Size, Language and Noise}
+\label{sec:repro}
+
+\begin{table}[h]
+\centering
+\caption{WER (\%) on 100 FLEURS test clips per language. Best per row in bold. Values above 100\% mean that insertions (hallucinated words) outnumber the reference words.}
+\label{tab:wer}
+\input{generated/wer_table.tex}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{wer_vs_model_size.png}
+\vspace{-6mm}
+\caption{WER against model size (log scale) for each noise condition.}
+\label{fig:size}
+\end{figure}
+
+\paragraph{Model size.} The paper's main scaling result holds on our sample: WER falls monotonically from \textit{tiny} to \textit{small} for both languages on clean audio (Table~\ref{tab:wer}, Fig.~\ref{fig:size}).
+English goes from \WEREnglishTinyClean\% to \WEREnglishSmallClean\%; Urdu goes from \WERUrduTinyClean\% to \WERUrduSmallClean\%.
+
+\paragraph{Language.} At every size, Urdu WER is several times the English WER (\WERUrduSmallClean\% vs \WEREnglishSmallClean\% for \textit{small}).
+This matches the paper's explanation: performance tracks the amount of training audio for a language, and Urdu was a tiny fraction of Whisper's training data compared with English.
+CER is much lower than WER for Urdu (\CERUrduSmallClean\% for \textit{small}). Many Urdu ``word'' errors are therefore near-misses, such as a different spelling or a split or merged compound, rather than completely wrong words (examples in Sec.~\ref{sec:errors}).
+
+\paragraph{Noise.} WER grows smoothly with noise, and larger models degrade much more gracefully.
+Urdu \textit{small} at 20\,dB (\WERUrduSmallSnrTwoZero\%) is even marginally better than clean (\WERUrduSmallClean\%); with 100 clips this is within noise. For English \textit{small}, 20\,dB noise is nearly harmless (\WEREnglishSmallSnrTwoZero\% vs \WEREnglishSmallClean\%) and 10\,dB costs about six points (\WEREnglishSmallSnrOneZero\%).
+At 0\,dB (noise as loud as speech), \textit{tiny} breaks down completely (\WEREnglishTinySnrZero\%), while \textit{small} still gets roughly half the words right (\WEREnglishSmallSnrZero\%).
+This is the paper's robustness claim in miniature: capacity buys robustness.
+Fig.~\ref{fig:noise} shows the full curves. Measured relative to its own clean WER, English \textit{tiny} gets $\RatioEnglishTiny\times$ worse at 0\,dB and \textit{small} $\RatioEnglishSmall\times$. Urdu starts from a much higher clean WER, so the same noise multiplies it less ($\RatioUrduTiny\times$ and $\RatioUrduSmall\times$).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{wer_vs_noise.png}
+\vspace{-6mm}
+\caption{WER against SNR for each model. A WER above 100\% (\textit{tiny}, \textit{base} at 0\,dB) is only possible when the model inserts words that are not in the reference: it is producing text the audio does not contain (Sec.~\ref{sec:errors}).}
+\label{fig:noise}
+\end{figure}

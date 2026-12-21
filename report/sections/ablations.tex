@@ -1,0 +1,34 @@
+\section{Fine-tuning Whisper-tiny on Urdu}
+\label{sec:ft}
+
+We fine-tuned Whisper-tiny for \FTsteps{} steps (about 4.5 epochs over the \FTtrainClips{} FLEURS Urdu training clips; \FTminutes{} minutes on one T4).
+Training loss fell steadily, but the held-out dev loss flattened after about 400 steps (Fig.~\ref{fig:ft}, left), so more steps at this learning rate would mostly overfit.
+
+\begin{table}[h]
+\centering
+\caption{Whisper-tiny on the same 100 FLEURS Urdu test clips before and after fine-tuning.}
+\label{tab:ft}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{clean} & \multicolumn{2}{c}{10 dB} \\
+ & WER & CER & WER & CER \\
+\midrule
+Zero-shot & \FTZSCleanWER & \FTZSCleanCER & \FTZSSnrTenWER & \FTZSSnrTenCER \\
+Fine-tuned & \textbf{\FTFTCleanWER} & \textbf{\FTFTCleanCER} & \textbf{\FTFTSnrTenWER} & \textbf{\FTFTSnrTenCER} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fine-tuning cut clean WER from \FTZSCleanWER\% to \FTFTCleanWER\% and roughly halved CER (Table~\ref{tab:ft}).
+The fine-tuned \textit{tiny} (39M) now beats zero-shot \textit{base} (74M, \WERUrduBaseClean\%), though not \textit{small} (\WERUrduSmallClean\%).
+The gain survives noise (10\,dB: \FTZSSnrTenWER\% $\rightarrow$ \FTFTSnrTenWER\%), even though we trained only on clean audio.
+This is the trade-off the paper discusses: Whisper aims to work zero-shot everywhere. A few minutes of in-domain fine-tuning still pay off for a low-resource language, at the cost of specialising the model.
+Part of such a gain can come from learning the dataset's writing conventions rather than better acoustics. CER, which is less sensitive to word-boundary and spelling conventions, falls even more in relative terms (\FTZSCleanCER\% $\rightarrow$ \FTFTCleanCER\%), so the improvement is not only cosmetic.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\linewidth]{finetune.png}
+\vspace{-3mm}
+\caption{Left: training and dev loss. Right: Urdu WER before and after fine-tuning.}
+\label{fig:ft}
+\end{figure}
