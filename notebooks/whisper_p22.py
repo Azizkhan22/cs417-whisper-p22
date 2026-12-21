@@ -214,7 +214,7 @@ if RUN_FLEURS:
     pd.DataFrame(all_hyps).to_csv(OUT / "transcripts_fleurs.csv", index=False)
 else:
     res = pd.read_csv(REPO_RAW + "wer_by_model_lang_noise.csv")
-    all_hyps = pd.read_csv(REPO_RAW + "transcripts_fleurs.csv").fillna("").to_dict(orient="records")
+    all_hyps = []   # per-utterance transcripts are large and only produced by a full run
 res.pivot_table(index=["language", "condition"], columns="model", values="wer")[MODELS].round(1)
 
 # %%
@@ -461,24 +461,27 @@ if cs_ok:
 # Which error types dominate? We break WER into substitutions / deletions / insertions per model and language (clean), and list the worst Urdu utterances for whisper-small — useful for spotting hallucination/repetition loops (a known Whisper failure mode, paper §6).
 
 # %%
-th = pd.DataFrame(all_hyps)
-ea = []
-for (m, lang), g in th[th.condition == "clean"].groupby(["model", "language"]):
-    r = [normalize(x, lang) for x in g.ref]; h = [normalize(x, lang) for x in g.hyp]
-    o = jiwer.process_words(r, h); n = sum(len(x.split()) for x in r)
-    ea.append(dict(model=m, language=lang, sub=100 * o.substitutions / n, dele=100 * o.deletions / n, ins=100 * o.insertions / n))
-ea = pd.DataFrame(ea); ea.to_csv(OUT / "error_types.csv", index=False)
-ax = ea.set_index(["language", "model"]).loc[[(l, m) for l in ["english", "urdu"] for m in MODELS]].plot.bar(stacked=True, figsize=(9, 3.8), rot=30)
-ax.set_ylabel("% of reference words"); ax.set_title("Error types (clean)"); plt.tight_layout()
-plt.savefig(OUT / "figures/error_types.png", dpi=200); plt.show()
+if RUN_FLEURS:
+    th = pd.DataFrame(all_hyps)
+    ea = []
+    for (m, lang), g in th[th.condition == "clean"].groupby(["model", "language"]):
+        r = [normalize(x, lang) for x in g.ref]; h = [normalize(x, lang) for x in g.hyp]
+        o = jiwer.process_words(r, h); n = sum(len(x.split()) for x in r)
+        ea.append(dict(model=m, language=lang, sub=100 * o.substitutions / n, dele=100 * o.deletions / n, ins=100 * o.insertions / n))
+    ea = pd.DataFrame(ea); ea.to_csv(OUT / "error_types.csv", index=False)
+    ax = ea.set_index(["language", "model"]).loc[[(l, m) for l in ["english", "urdu"] for m in MODELS]].plot.bar(stacked=True, figsize=(9, 3.8), rot=30)
+    ax.set_ylabel("% of reference words"); ax.set_title("Error types (clean)"); plt.tight_layout()
+    plt.savefig(OUT / "figures/error_types.png", dpi=200); plt.show()
 
-def rep_ratio(t):
-    w = t.split(); return 0 if len(w) < 4 else 1 - len(set(w)) / len(w)
-s = th[(th.model == "small") & (th.language == "urdu") & (th.condition == "clean")].copy()
-s["utt_wer"] = [100 * jiwer.wer(normalize(r, "urdu") or "x", normalize(h, "urdu") or "<empty>") for r, h in zip(s.ref, s.hyp)]
-s["repetition"] = s.hyp.map(rep_ratio)
-s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "repetition"]].to_csv(OUT / "worst_urdu_small.csv", index=False)
-s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "repetition"]]
+    def rep_ratio(t):
+        w = t.split(); return 0 if len(w) < 4 else 1 - len(set(w)) / len(w)
+    s = th[(th.model == "small") & (th.language == "urdu") & (th.condition == "clean")].copy()
+    s["utt_wer"] = [100 * jiwer.wer(normalize(r, "urdu") or "x", normalize(h, "urdu") or "<empty>") for r, h in zip(s.ref, s.hyp)]
+    s["repetition"] = s.hyp.map(rep_ratio)
+    s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "repetition"]].to_csv(OUT / "worst_urdu_small.csv", index=False)
+    s.sort_values("utt_wer", ascending=False).head(5)[["ref", "hyp", "utt_wer", "repetition"]]
+else:
+    print(pd.read_csv(REPO_RAW + "error_types.csv"))
 
 # %% [markdown]
 # ## 7. Inside the model — log-Mel input and decoder cross-attention
