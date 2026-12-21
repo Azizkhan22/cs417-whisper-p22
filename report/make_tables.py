@@ -74,6 +74,7 @@ for _, r in ft.iterrows():
 
 # ---- code-switched --------------------------------------------------------
 cs_path = R / "codeswitch_prompt.csv"
+SET_TAG = {"no prompt": "None", "keyword list": "List", "Roman-Urdu sentence": "Sent"}
 if cs_path.exists():
     cs = pd.read_csv(cs_path)
     ch = pd.read_csv(R / "codeswitch_error_changes.csv")
@@ -81,29 +82,35 @@ if cs_path.exists():
     cm = json.load(open(R / "codeswitch_meta.json"))
     mac("CSsize", cm["dataset_size"], "{}")
     mac("CSeval", cm["eval_utts"], "{}")
-    mac("CSmodel", cm["model"], "{}")
     mac("CSnTerms", len(cm["terms"]), "{}")
-    mac("CSpromptTokens", cm["prompt_tokens"], "{}")
-    lines = [r"\begin{tabular}{llrrrr}", r"\toprule", r"Condition & Setting & WER & CER & Term acc. & Entity recall \\", r"\midrule"]
-    for _, r in cs.iterrows():
+    for n, t in cm["prompt_tokens"].items():
+        mac(f"CStok{SET_TAG[n]}", t, "{}")
+    lines = [r"\begin{tabular}{llrrrr}", r"\toprule", r"Cond. & Prompt & WER & CER & Term acc. & Entity rec. \\", r"\midrule"]
+    for j, (_, r) in enumerate(cs.iterrows()):
+        if j and r.condition != cs.iloc[j - 1].condition: lines.append(r"\midrule")
         lines.append(f"{COND_LABEL[r.condition]} & {r.setting} & {r.wer:.1f} & {r.cer:.1f} & {r.term_acc:.1f} & {r.entity_recall:.1f} \\\\")
-        tag = ("Clean" if r.condition == "clean" else "Ten") + ("Prompt" if "vocab" in r.setting else "NoPrompt")
+        tag = ("Clean" if r.condition == "clean" else "Ten") + SET_TAG[r.setting]
         mac(f"CS{tag}WER", r.wer); mac(f"CS{tag}CER", r.cer); mac(f"CS{tag}Term", r.term_acc); mac(f"CS{tag}Ent", r.entity_recall)
-        mac(f"CS{tag}TermOcc", r.term_occurrences, "{}"); mac(f"CS{tag}EntN", r.entities, "{}")
+    mac("CStermOcc", cs.term_occurrences.iloc[0], "{}"); mac("CSentN", cs.entities.iloc[0], "{}")
     lines += [r"\bottomrule", r"\end{tabular}"]
     (OUT / "codeswitch_table.tex").write_text("\n".join(lines))
     for _, r in ch.iterrows():
-        tag = "Clean" if r.condition == "clean" else "Ten"
+        tag = ("Clean" if r.condition == "clean" else "Ten") + SET_TAG[r.setting]
         mac(f"CS{tag}Corrected", r.corrected_errors, "{}")
         mac(f"CS{tag}Introduced", r.introduced_errors, "{}")
-    names = {"A": "pure Urdu", "B": "pure English", "C": "light CS", "D": "heavy CS", "E": "CS between sentences",
+    names = {"A": "pure Urdu", "B": "pure English", "C": "light CS", "D": "heavy CS", "E": "CS between sent.",
              "F": "commands + entities", "G": "numbers/dates", "H": "trap sentences", "FS": "free speech"}
     piv = cat.pivot(index="category", columns="setting", values="wer")
     n = cat.groupby("category").n.first()
-    lines = [r"\begin{tabular}{llrrr}", r"\toprule", r"Cat. & Content & $n$ & No prompt & Prompt \\", r"\midrule"]
-    for c in piv.index:
-        lines.append(f"{c} & {names.get(c, c)} & {n[c]} & {piv.loc[c, 'no prompt']:.1f} & {piv.loc[c, 'vocab prompt']:.1f} \\\\")
-        mac(f"CScat{c.replace('FS', 'Fs')}No", piv.loc[c, "no prompt"]); mac(f"CScat{c.replace('FS', 'Fs')}Pr", piv.loc[c, "vocab prompt"])
+    order = [c for c in ["A", "B", "C", "D", "E", "F", "G", "H", "FS"] if c in piv.index]
+    lines = [r"\begin{tabular}{llrrrr}", r"\toprule", r"Cat. & Content & $n$ & None & List & Sentence \\", r"\midrule"]
+    for c in order:
+        vals = [piv.loc[c, k] for k in SET_TAG]
+        best = min(vals)
+        cells = [f"\\textbf{{{v:.1f}}}" if v == best else f"{v:.1f}" for v in vals]
+        lines.append(f"{c} & {names.get(c, c)} & {n[c]} & " + " & ".join(cells) + r" \\")
+        for k, v in zip(SET_TAG.values(), vals):
+            mac(f"CScat{c.replace('FS', 'Fs')}{k}", v)
     lines += [r"\bottomrule", r"\end{tabular}"]
     (OUT / "codeswitch_category.tex").write_text("\n".join(lines))
     mac("CShasResults", "1", "{}")
