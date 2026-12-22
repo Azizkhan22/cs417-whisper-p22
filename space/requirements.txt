@@ -1,4 +1,4 @@
-transformers==4.57.1
+transformers>=5.0,<6
 accelerate
 scipy
 matplotlib

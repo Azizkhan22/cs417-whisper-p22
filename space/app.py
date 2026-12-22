@@ -17,7 +17,7 @@ SIZES = ["tiny", "base", "small"]
 # eager attention, because we need the cross-attention weights for the internals view
 PROC = {s: WhisperProcessor.from_pretrained(f"openai/whisper-{s}") for s in SIZES}
 MODEL = {s: WhisperForConditionalGeneration.from_pretrained(
-            f"openai/whisper-{s}", torch_dtype=DTYPE, attn_implementation="eager").to(DEVICE).eval()
+            f"openai/whisper-{s}", dtype=DTYPE, attn_implementation="eager").to(DEVICE).eval()
          for s in SIZES}
 
 LANGS = {"English": "en", "Urdu (Urdu script)": "ur", "Mixed Urdu-English (Roman script)": "en"}
